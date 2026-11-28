@@ -83,6 +83,30 @@ async def cb_noop(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+@router.callback_query(StockCb.filter(F.action == "dismiss"))
+async def cb_dismiss(callback: CallbackQuery) -> None:
+    """«Не сейчас» под предложением после заказа — просто убрать кнопки."""
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer()
+
+
+@router.callback_query(StockCb.filter(F.action == "close"))
+async def cb_close(callback: CallbackQuery, session: AsyncSession, customer: Customer) -> None:
+    """«✖ Закрыть» экран «вне лавки». Если что-то положили — напомнить про бронь."""
+    stock = await issue_service.find_stock_issue(session)
+    has_cart = False
+    if stock is not None:
+        _items, qty, _total = await visible_items(session, customer, stock)
+        has_cart = any(qty.values())
+    text = (
+        f"Корзина сохранится на {settings.stock_hold_minutes} мин — вернуться можно кнопкой «🧺 Вне лавки» внизу."
+        if has_cart
+        else "Закрыто. Вернуться — кнопка «🧺 Вне лавки» внизу."
+    )
+    await replace_message(callback, text)
+    await callback.answer()
+
+
 @router.callback_query(StockCb.filter(F.action == "open"))
 async def cb_open(callback: CallbackQuery, session: AsyncSession, customer: Customer) -> None:
     await show_stock(callback.message, session, customer)

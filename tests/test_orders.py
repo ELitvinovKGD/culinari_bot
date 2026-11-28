@@ -179,37 +179,34 @@ def test_good_phone():
     assert normalize_phone("+995 (557) 69-23-77") == "+995 (557) 69-23-77"
 
 
-async def test_edit_window(session, open_issue):
-    """«✏️ Изменить»: в окне правки заказ возвращается в корзину; после подтверждения — нельзя."""
+async def test_edit_in_place_and_change_lines(session, open_issue):
+    """
+    Правка оформленного заказа (решение от 29.11): −/+ меняют сам заказ,
+    сводка «было → стало» считается от того, что видел шеф; всё убрать нельзя.
+    """
     customer = await make_customer(session)
     soup = open_issue.items[0]
-    await cart.change_quantity(session, customer, soup, +1)
+    await cart.change_quantity(session, customer, soup, +2)
     order = await orders.place_order(session, customer, open_issue, comment=None)
-    await cart.change_quantity(session, customer, soup, +1)  # в корзине уже 1 суп
+    parts = await orders.group_parts(session, order)
+    orders.remember_notified(order, parts)  # шеф увидел «Суп 2»
+    assert orders.is_editable(order)
 
-    assert orders.is_editable(order, minutes=10)
-    await orders.revert_to_cart(session, order, minutes=10)
+    await orders.edit_quantity(session, order, soup, +1)
+    assert order.changes_since is not None
+    assert orders.change_lines(order, await orders.group_parts(session, order)) == [f"{soup.name} 2 → 3"]
 
-    basket = await cart.get_cart(session, customer, open_issue)
-    assert cart.quantities(basket) == {soup.id: 2}  # 1 из корзины + 1 из заказа
-    assert await orders.issue_orders(session, open_issue) == []  # заказ удалён
+    # Туда и обратно — по итогу ничего не изменилось, сводки не будет.
+    await orders.edit_quantity(session, order, soup, -1)
+    assert orders.change_lines(order, await orders.group_parts(session, order)) == []
 
-    second = await orders.place_order(session, customer, open_issue, comment=None)
-    orders.mark_confirmed(second)
+    await orders.edit_quantity(session, order, soup, -1)
     with pytest.raises(ServiceError):
-        await orders.revert_to_cart(session, second, minutes=10)
+        await orders.edit_quantity(session, order, soup, -1)  # последний суп — только отменой
 
-
-async def test_orders_to_confirm(session, open_issue):
-    """Фоновая задача берёт только заказы с истёкшим окном и без подтверждения."""
-    customer = await make_customer(session)
-    await cart.change_quantity(session, customer, open_issue.items[0], +1)
-    order = await orders.place_order(session, customer, open_issue, comment=None)
-
-    assert await orders.orders_to_confirm(session, minutes=10) == []  # окно ещё идёт
-    assert [o.id for o in await orders.orders_to_confirm(session, minutes=0)] == [order.id]
-    orders.mark_confirmed(order)
-    assert await orders.orders_to_confirm(session, minutes=0) == []
+    # Сводку ждут только правки старше N минут.
+    assert await orders.heads_with_changes(session, older_than_minutes=10) == []
+    assert [o.id for o in await orders.heads_with_changes(session, older_than_minutes=0)] == [order.id]
 
 
 async def test_is_reorder(session, open_issue):

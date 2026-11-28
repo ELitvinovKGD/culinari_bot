@@ -110,7 +110,11 @@ ASK_REC_NAME = "🎁 Заказ другому человеку.\nКак зов�
 ASK_REC_PHONE = "Телефон получателя — для связи при доставке:"
 ASK_PAYER = "Кто платит за этот заказ?"
 PAYER_LABEL = {"customer": "оплата: заказчик", "recipient": "оплата: получатель"}
-ASK_ADDRESS_NOTE = "Точка получена 📍\nУточните подъезд, этаж или ориентир — или пропустите."
+ASK_ADDRESS_NOTE = (
+    "🏠 <b>Как найти:</b> подъезд, этаж, домофон, ориентир.\n"
+    "Например: <i>2-й подъезд, код 1234, синие ворота</i>\n"
+    "Или нажмите «Пропустить»."
+)
 ASK_COMMENT = "Комментарий к заказу, если нужен.\nНапример: позвонить за час, пожелание по времени."
 DELIVERY_LABEL = {DeliveryType.DELIVERY: "доставка", DeliveryType.PICKUP: "самовывоз"}
 
@@ -268,7 +272,12 @@ def summary_lines(summary: CustomerSummary) -> str:
 
 
 def contact_text(
-    name: str | None, phone: str | None, delivery_type: str | None, address: str | None, has_point: bool = False
+    name: str | None,
+    phone: str | None,
+    delivery_type: str | None,
+    address: str | None,
+    has_point: bool = False,
+    address_note: str | None = None,
 ) -> str:
     """Сохранённые данные клиента для вопроса «Всё верно?»."""
     lines = [f"Имя: {esc(name)}", f"Телефон: {esc(phone)}"]
@@ -278,11 +287,13 @@ def contact_text(
         lines.append("Получение: доставка")
         point = "📍 точка на карте" if has_point else ""
         lines.append(f"Адрес: {' · '.join(x for x in (point, esc(address)) if x)}")
+        if address_note:
+            lines.append(f"Как найти: {esc(address_note)}")
     return "\n".join(lines)
 
 
-def saved_data_question(name, phone, delivery_type, address, has_point: bool = False) -> str:
-    return f"<b>Ваши данные</b>\n\n{contact_text(name, phone, delivery_type, address, has_point)}\n\nВсё верно?"
+def saved_data_question(name, phone, delivery_type, address, has_point: bool = False, address_note=None) -> str:
+    return f"<b>Ваши данные</b>\n\n{contact_text(name, phone, delivery_type, address, has_point, address_note)}\n\nВсё верно?"
 
 
 def order_lines(order: Order) -> str:
@@ -299,7 +310,7 @@ def order_accepted(order: Order) -> str:
     return (
         f"✅ <b>Ваш заказ принят</b>\n\n{order_lines(order)}\n\n"
         f"Итого: {format_price(order.total_cents)}\n\n"
-        f"Изменить заказ можно в течение {settings.order_edit_minutes} минут.\n"
+        "Изменить или отменить заказ можно до выдачи — «🧾 Мои заказы».\n"
         "Когда будет готово, шеф сообщит здесь."
     )
 
@@ -317,7 +328,7 @@ def order_added(summary: CustomerSummary) -> str:
     return (
         f"✅ <b>Добавлено к заказу</b>\n\n<b>{order_title(summary)} теперь:</b>\n{summary_lines(summary)}\n\n"
         f"К оплате: <b>{format_price(summary.total_cents)}</b>\n\n"
-        f"Изменить добавку можно в течение {settings.order_edit_minutes} минут."
+        "Шеф увидит изменение через несколько минут."
     )
 
 
@@ -348,19 +359,13 @@ def issue_order_card(issue: Issue, summary: CustomerSummary, status: str) -> str
     )
 
 
-def order_reverted() -> str:
-    return "Заказ возвращён в корзину ✏️ Поправьте и оформите снова — данные вводить не придётся."
-
-
 # ---------------------------------------------------------------------------
 # Сообщения шефу
 # ---------------------------------------------------------------------------
 
 
 def order_status_for_admin(order: Order) -> str:
-    """Статус для шефа; у заказа в окне правки — «⏳ клиент ещё может изменить»."""
-    if order.status == OrderStatus.ACCEPTED and order.confirmed_at is None:
-        return "⏳ оформлен, клиент ещё может изменить"
+    """Статус заказа для шефа."""
     return ORDER_STATUS_LABEL[order.status]
 
 
@@ -386,6 +391,8 @@ def order_for_admin(order: Order, title: str = "Заказ") -> str:
         if order.address:
             # <code> — в Telegram такой текст копируется одним нажатием.
             lines.append(f"Адрес: <code>{esc(order.address)}</code>")
+        if order.address_note:
+            lines.append(f"Как найти: {esc(order.address_note)}")
         if order.map_url:
             lines.append(f'📍 <a href="{order.map_url}">Точка на карте</a>')
     if order.comment:
@@ -398,7 +405,7 @@ def new_order_notification(order: Order, *, excel_outdated: bool) -> str:
     Уведомление шефу о новом сформированном заказе.
 
     excel_outdated — таблицу по выпуску уже скачивали, она устарела.
-    Добавка к существующему заказу — см. order_change_notification.
+    Добавка к существующему заказу — сводкой позже, см. order_changes_notification.
     """
     title = "Новый заказ вне лавки" if order.issue.kind == IssueKind.STOCK else "Новый заказ"
     text = "🆕 " + order_for_admin(order, title)
@@ -407,24 +414,65 @@ def new_order_notification(order: Order, *, excel_outdated: bool) -> str:
     return text
 
 
-def order_change_notification(order: Order, new_total_cents: int, *, excel_outdated: bool) -> str:
-    """
-    Клиент добавил блюда к своему заказу: «✏️ Изменение заказа — Ева: + Суп × 1».
+HELP_TEXT = (
+    "🛠 <b>Помощь с ботом</b>\n"
+    "Что-то не работает или есть идея? Напишите разработчику.\n"
+    "Хотите такого же бота для своего дела — тоже сюда 🙂"
+)
 
-    Формулировка «изменение», а не «дозаказ» — так же потом можно будет
-    показывать и уменьшение порций (если шеф это разрешит).
-    """
-    username = f" (@{esc(order.username)})" if order.username else ""
-    added = "\n".join(f"+ {esc(item.name)} × {item.quantity}" for item in order.items)
-    text = (
-        f"✏️ <b>Изменение заказа</b> — {esc(order.name)}{username} (часть №{order.id})\n\n{added}\n\n"
-        f"Новый итог клиента: <b>{format_price(new_total_cents)}</b>"
+
+def current_value_hint(value: str | None) -> str:
+    """Под вопросом «новое значение»: что сейчас — нажатием на текст оно копируется."""
+    if not value:
+        return ""
+    return (
+        f"\n\nСейчас: <code>{esc(value)}</code>\n"
+        "<i>Нажмите на текст или «📋 Скопировать», вставьте и поправьте.</i>"
     )
-    if order.comment:
-        text += f"\nКомментарий: {esc(order.comment)}"
+
+
+def order_changes_notification(
+    head: Order, lines: list[str], old_total_cents: int, new_total_cents: int, *, excel_outdated: bool
+) -> str:
+    """
+    Сводка изменений заказа шефу (через 10 минут после последней правки):
+
+        ✏️ Изменение заказа — Ева (@eva)
+        Суп 2 → 3
+        ➕ Салат 1
+        Итого: 42 € (было 30 €)
+    """
+    username = f" (@{esc(head.username)})" if head.username else ""
+    gift = " 🎁" if head.is_gift else ""
+    body = "\n".join(esc(line) for line in lines)
+    text = (
+        f"✏️ <b>Изменение заказа</b> — {esc(head.name)}{gift}{username}\n\n{body}\n\n"
+        f"Итого: <b>{format_price(new_total_cents)}</b> (было {format_price(old_total_cents)})"
+    )
     if excel_outdated:
         text += "\n\n⚠️ Таблица изменилась — пересоберите «📊 Excel», если уже распечатали."
     return text
+
+
+def group_cancel_notification(parts: list[Order]) -> str:
+    """Клиент отменил заказ целиком (основной + добавки) — шефу одно сообщение, сразу."""
+    text = f"❌ <b>Заказ отменён клиентом</b>\n\n{order_for_admin(parts[0])}"
+    for part in parts[1:]:
+        text += f"\n\n<b>Добавка №{part.id}</b>\n{order_lines(part)}"
+    if len(parts) > 1:
+        text += f"\n\nВсего: {format_price(sum(p.total_cents for p in parts))}"
+    return text
+
+
+def order_editor_text(issue: Issue, total_cents: int, fixed: list[str]) -> str:
+    """Экран правки оформленного заказа."""
+    text = f"✏️ <b>Изменение заказа</b> · «{esc(issue.title)}»\nМеняйте −/+ — всё сохраняется сразу."
+    if fixed:
+        text += "\n\nНе меняется здесь:\n" + "\n".join(fixed)
+    return (
+        text + f"\n\nИтого: <b>{format_price(total_cents)}</b>\n"
+        "Шеф получит изменения одним сообщением через 10 минут после последней правки."
+    )
 
 
 def cancel_notification(order: Order, by: str) -> str:
@@ -517,7 +565,14 @@ def announcement_message(
 def my_data_text(customer, recipients: list) -> str:
     """Экран «👤 Мои данные»: основные данные и получатели."""
     if customer.has_saved_data():
-        own = contact_text(customer.name, customer.phone, customer.delivery_type, customer.address, customer.latitude is not None)
+        own = contact_text(
+            customer.name,
+            customer.phone,
+            customer.delivery_type,
+            customer.address,
+            customer.latitude is not None,
+            customer.address_note,
+        )
     else:
         own = "Пока не заполнены — заполнятся при первом заказе."
     lines = ["<b>👤 Мои данные</b>", "", own, "", "<b>Получатели</b> (для заказов другим людям):"]

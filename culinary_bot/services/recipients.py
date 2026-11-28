@@ -40,6 +40,7 @@ async def create_recipient(
     address: str | None,
     latitude: float | None = None,
     longitude: float | None = None,
+    address_note: str | None = None,
 ) -> Recipient:
     """Сохранить нового получателя (нужен адрес или точка на карте)."""
     if not (address or latitude is not None):
@@ -51,6 +52,7 @@ async def create_recipient(
         address=address,
         latitude=latitude,
         longitude=longitude,
+        address_note=(address_note or "").strip()[:300] or None,
     )
     session.add(recipient)
     await session.flush()

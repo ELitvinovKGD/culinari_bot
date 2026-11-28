@@ -57,6 +57,7 @@ def save_contact(
     address: str | None,
     latitude: float | None = None,
     longitude: float | None = None,
+    address_note: str | None = None,
 ) -> None:
     """
     Сохранить контактные данные клиента для следующих заказов.
@@ -73,6 +74,7 @@ def save_contact(
     customer.address = address.strip() if (address and is_delivery) else None
     customer.latitude = latitude if is_delivery else None
     customer.longitude = longitude if is_delivery else None
+    customer.address_note = address_note.strip()[:300] if (address_note and is_delivery) else None
 
 
 async def delete_personal_data(session: AsyncSession, customer: Customer) -> None:
@@ -87,6 +89,7 @@ async def delete_personal_data(session: AsyncSession, customer: Customer) -> Non
     customer.address = None
     customer.latitude = None
     customer.longitude = None
+    customer.address_note = None
     customer.delivery_type = None
     customer.privacy_accepted = False
     carts = await session.scalars(select(CartItem).where(CartItem.customer_id == customer.id))

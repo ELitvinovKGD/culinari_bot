@@ -77,6 +77,7 @@ async def main() -> None:
             BotCommand(command="orders", description="Мои заказы"),
             BotCommand(command="chef", description="Написать шефу"),
             BotCommand(command="delete_me", description="Удалить мои данные"),
+            BotCommand(command="help", description="Помощь с ботом"),
         ],
         scope=BotCommandScopeAllPrivateChats(),
     )
@@ -84,9 +85,9 @@ async def main() -> None:
     # его, иначе в группах так и осталось бы старое меню.
     await bot.delete_my_commands(scope=BotCommandScopeDefault())
 
-    # Фоновая задача: подтверждать заказы после окна правки (см. bot/jobs.py).
+    # Фоновая задача: сводки изменений заказов шефу и снятие брони (см. bot/jobs.py).
     # create_task запускает её «параллельно» с приёмом сообщений.
-    confirmations = asyncio.create_task(run_confirmations(bot, sessionmaker, settings.order_edit_minutes))
+    confirmations = asyncio.create_task(run_confirmations(bot, sessionmaker, settings.order_change_notify_minutes))
 
     log.info("Бот @%s запущен", me.username)
     try:

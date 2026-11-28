@@ -192,7 +192,7 @@ def _production_sheet(
 
 def _delivery_sheet(ws: Worksheet, summaries: list[CustomerSummary]) -> None:
     """Лист «Доставка»: одна строка на клиента — всё, что нужно при развозе."""
-    headers = ["Заказы", "Имя", "Телефон", "Telegram", "Получение", "Адрес", "Карта", "Позиции", "К оплате, €", "Оплата", "Комментарий"]
+    headers = ["Заказы", "Имя", "Телефон", "Telegram", "Получение", "Адрес", "Как найти", "Карта", "Позиции", "К оплате, €", "Оплата", "Комментарий"]
     ws.append(headers)
     for cell in ws[1]:
         cell.font, cell.fill, cell.alignment = BOLD, GREY, CENTER
@@ -215,6 +215,7 @@ def _delivery_sheet(ws: Worksheet, summaries: list[CustomerSummary]) -> None:
                 f"@{s.username}" if s.username else "",
                 "самовывоз" if s.delivery_type == DeliveryType.PICKUP else "доставка",
                 s.address or "",
+                s.address_note or "",
                 "📍 открыть" if s.map_url else "",
                 lines,
                 euros(s.total_cents),
@@ -224,7 +225,7 @@ def _delivery_sheet(ws: Worksheet, summaries: list[CustomerSummary]) -> None:
         )
         if s.map_url:
             # Клетка-ссылка: нажал — открылась точка в Google Maps.
-            map_cell = ws.cell(row=ws.max_row, column=7)
+            map_cell = ws.cell(row=ws.max_row, column=8)
             map_cell.hyperlink = s.map_url
             map_cell.font = Font(color="0563C1", underline="single")
     for r in ws.iter_rows(min_row=2):
@@ -233,7 +234,7 @@ def _delivery_sheet(ws: Worksheet, summaries: list[CustomerSummary]) -> None:
     for r in ws.iter_rows():
         for cell in r:
             cell.border = BORDER
-    for col, width in enumerate([10, 18, 16, 14, 11, 30, 10, 30, 9, 14, 30], start=1):
+    for col, width in enumerate([10, 18, 16, 14, 11, 30, 22, 10, 30, 9, 14, 30], start=1):
         ws.column_dimensions[get_column_letter(col)].width = width
     _print_setup(ws)
 

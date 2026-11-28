@@ -35,6 +35,7 @@ class IssueInput(StatesGroup):
     delivery_text = State()  # объявление выдачи для клиентов с доставкой
     pickup_text = State()  # объявление выдачи для клиентов с самовывозом
     dish_price = State()  # исправленная цена блюда перед добавлением в выпуск
+    work_post = State()  # пост в группу «лавка ушла в работу» после закрытия приёма
 
 
 class Leftovers(StatesGroup):
@@ -522,8 +523,8 @@ async def cb_close_yes(callback: CallbackQuery, callback_data: IssueCb, session:
     """
     Закрыть приём (А7, решение от 25.11 — без текста шефа).
 
-    Заказы, у которых ещё идёт окно правки, подтверждаем сразу: приём закрыт,
-    менять уже нечего, а шеф должен увидеть их в списке и таблице.
+    Накопленные изменения заказов отправляем шефу сразу: приём закрыт,
+    клиенты больше ничего не поменяют, а шефу нужна точная картина.
     """
     issue = await load_issue(callback, session, callback_data.issue_id)
     if not issue:
@@ -534,19 +535,56 @@ async def cb_close_yes(callback: CallbackQuery, callback_data: IssueCb, session:
         await callback.answer(str(error), show_alert=True)
         return
     await callback.message.edit_reply_markup(reply_markup=None)
-    for order in await order_service.unconfirmed_issue_orders(session, issue):
-        await jobs.finalize_order(bot, session, order)
+    # Накопленные изменения заказов — шефу сразу, не дожидаясь 10 минут:
+    # приём закрыт, дальше он готовит по точной картине.
+    for head in await order_service.heads_with_changes(session, issue=issue):
+        await jobs.flush_changes(bot, session, head)
 
     orders = await order_service.issue_orders(session, issue, include_cancelled=False)
     customer_tg_ids = {o.customer.tg_id for o in orders}
     for tg_id in customer_tg_ids:
         await publisher.send_safe(bot, tg_id, texts.issue_closed_message(issue))
     await callback.message.answer(
-        f"🔒 Приём закрыт. Клиентов с заказами: {len(customer_tg_ids)}.\n"
+        f"🔒 Приём закрыт. Клиентов с заказами: {len(customer_tg_ids)} — им ушло «заказ принят в работу».\n"
         "Когда всё будет готово — «📣 Объявить выдачу»."
     )
     await send_issue(callback.message, session, issue)
+    # Ответ шефа №12 (29.11): при закрытии — предложить написать в группу,
+    # что лавка ушла в работу. Дальше шеф сам выкладывает процесс готовки.
+    if await settings_service.get_group_chat_id(session) is not None:
+        await callback.message.answer(
+            "📣 Написать в группу, что лавка ушла в работу?\nНапример: <i>Приём закрыт, начинаю готовить! 🔥</i>",
+            reply_markup=keyboards.work_post(issue.id),
+        )
     await callback.answer()
+
+
+@router.callback_query(IssueCb.filter(F.action.in_({"work_post", "work_post_skip"})))
+async def cb_work_post(callback: CallbackQuery, callback_data: IssueCb, state: FSMContext) -> None:
+    """«✍️ Написать пост» — ждём текст; «Пропустить» — просто убрать кнопки."""
+    await callback.message.edit_reply_markup(reply_markup=None)
+    if callback_data.action == "work_post":
+        await state.set_state(IssueInput.work_post)
+        await callback.message.answer("Напишите текст поста для группы:\n\n<i>/cancel — отменить</i>")
+    await callback.answer()
+
+
+@router.message(IssueInput.work_post, F.text)
+async def on_work_post(message: Message, state: FSMContext, session: AsyncSession, bot: Bot) -> None:
+    """Отправить пост шефа в группу как есть."""
+    await state.clear()
+    if message.text == "/cancel":
+        await message.answer("Отменено.")
+        return
+    chat_id = await settings_service.get_group_chat_id(session)
+    if chat_id is None:
+        await message.answer("Группа не подключена.")
+        return
+    # Текст шефа экранируем: в нём могут быть символы < >, которые Telegram принял бы за разметку.
+    if await publisher.send_safe(bot, chat_id, texts.esc(message.text)):
+        await message.answer("📣 Пост опубликован в группе ✅")
+    else:
+        await message.answer("Не удалось опубликовать — проверьте, что бот всё ещё админ в группе.")
 
 
 # ---------------------------------------------------------------------------
@@ -582,7 +620,10 @@ async def cb_announce(callback: CallbackQuery, callback_data: IssueCb, state: FS
         await state.set_state(IssueInput.delivery_text)
         await callback.message.answer(
             "Текст для клиентов <b>с доставкой</b>.\nНапример: <i>Всё готово, развожу во вторник после 17:00</i>\n\n"
-            "Каждый получит его вместе со своим заказом и суммой к оплате.\n<i>/cancel — отменить</i>"
+            "Каждый получит его вместе со своим заказом и суммой к оплате."
+            + texts.current_value_hint(issue.closing_text)
+            + "\n<i>/cancel — отменить</i>",
+            reply_markup=keyboards.with_copy(issue.closing_text),
         )
     else:
         await ask_pickup_text(callback.message, state, session)
@@ -593,9 +634,13 @@ async def ask_pickup_text(message: Message, state: FSMContext, session: AsyncSes
     address = await settings_service.get_value(session, settings_service.PICKUP_ADDRESS)
     warning = "" if address else "\n\n⚠️ Адрес самовывоза не заполнен (⚙️ Настройки) — клиенты его не увидят."
     await state.set_state(IssueInput.pickup_text)
+    issue = await issue_service.get_issue(session, (await state.get_data())["issue_id"])
     await message.answer(
         "Текст для клиентов <b>с самовывозом</b>.\nНапример: <i>Забрать можно в среду с 12 до 18</i>\n"
-        f"Адрес самовывоза бот добавит сам.{warning}\n<i>/cancel — отменить</i>"
+        f"Адрес самовывоза бот добавит сам.{warning}"
+        + texts.current_value_hint(issue.pickup_text)
+        + "\n<i>/cancel — отменить</i>",
+        reply_markup=keyboards.with_copy(issue.pickup_text),
     )
 
 

@@ -9,7 +9,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot.db.models import (
-    CartItem,
     Customer,
     DeliveryType,
     Issue,
@@ -89,6 +88,7 @@ async def place_order(
         recipient_id=recipient_id,
         payer=payer,
         address=source.address,
+        address_note=source.address_note,
         latitude=source.latitude,
         longitude=source.longitude,
         comment=(comment or "").strip() or None,
@@ -164,6 +164,7 @@ async def place_stock_order(
         username=customer.username,
         delivery_type=delivery_type,
         address=source.address,
+        address_note=source.address_note,
         latitude=source.latitude,
         longitude=source.longitude,
         recipient_id=recipient_id,
@@ -265,12 +266,16 @@ async def cancel_order(session: AsyncSession, order: Order, *, by: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Окно правки: первые N минут после оформления (решение от 25.11)
+# Правка заказа и сводка изменений для шефа (решение от 29.11)
 #
-# Пока окно открыто (confirmed_at пустой), клиент может нажать «✏️ Изменить»,
-# а шеф и группа о заказе ещё не знают. Когда окно закрылось, фоновая задача
-# (bot/jobs.py) «подтверждает» заказ: ставит confirmed_at, публикует пост
-# и уведомляет шефа.
+# Заказ уходит шефу и в группу СРАЗУ. Клиент может менять его до выдачи:
+# −/+ прямо в заказе (edit_quantity) или «➕ Дозаказать» (пока приём открыт). Шефу
+# изменения приходят не по одному, а сводкой через 10 минут после последней
+# правки (фоновая задача bot/jobs.py): «Суп 2 → 3, ➕ Салат 1».
+#
+# «Заказ» для клиента — это несколько записей Order (основной + добавки) одного
+# получателя в одном выпуске. Сводка и снимок «что видел шеф» хранятся у
+# первой из них — «головы» (group_head).
 # ---------------------------------------------------------------------------
 
 
@@ -279,67 +284,152 @@ def _aware(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def edit_deadline(order: Order, minutes: int) -> datetime:
-    """До какого момента заказ можно изменить."""
-    return _aware(order.created_at) + timedelta(minutes=minutes)
+def is_editable(order: Order) -> bool:
+    """
+    Можно ли менять −/+: заказ лавки ещё не отдан.
 
-
-def is_editable(order: Order, minutes: int) -> bool:
-    """Можно ли ещё нажать «✏️ Изменить»: окно не истекло, заказ не подтверждён, лавка открыта."""
+    До выдачи, а не до закрытия приёма — так ответил шеф (вопрос 9, 29.11):
+    количество в заказе можно менять до выдачи, как и отменять.
+    """
     return (
         order.status == OrderStatus.ACCEPTED
-        and order.confirmed_at is None
-        and order.issue.status == IssueStatus.OPEN
-        and utcnow() < edit_deadline(order, minutes)
+        and order.issue.kind == IssueKind.LAVKA
+        and order.issue.status in (IssueStatus.OPEN, IssueStatus.CLOSED)
     )
 
 
-async def revert_to_cart(session: AsyncSession, order: Order, minutes: int) -> None:
-    """
-    «✏️ Изменить»: вернуть позиции заказа в корзину и удалить заказ.
+async def group_parts(session: AsyncSession, order: Order) -> list[Order]:
+    """Все действующие части заказа, к которому относится order (тот же выпуск и получатель)."""
+    return [
+        o
+        for o in await customer_issue_orders(session, order.customer, order.issue)
+        if o.recipient_id == order.recipient_id
+    ]
 
-    Заказ удаляем совсем, а не отменяем: о нём ещё никто не знает (ни шеф,
-    ни группа), и «отменённый» заказ в списке шефа только сбивал бы с толку.
-    Если в корзине уже что-то лежит — количества складываются.
+
+def group_lines(parts: list[Order]) -> dict[str, list]:
     """
-    if not is_editable(order, minutes):
-        raise ServiceError("Время на изменение заказа вышло. Можно отменить заказ или дозаказать.")
-    for item in order.items:
-        if item.issue_item_id is None:
+    Что сейчас в заказе: {"id позиции": [название, количество]}.
+
+    Позиции «от шефа» не считаем: их добавил сам шеф, сообщать ему о них незачем.
+    Ключи — строки, потому что это уйдёт в JSON-колонку (у JSON ключи всегда строки).
+    """
+    lines: dict[str, list] = {}
+    for part in parts:
+        for item in part.items:
+            if item.is_extra or item.issue_item_id is None:
+                continue
+            key = str(item.issue_item_id)
+            if key in lines:
+                lines[key][1] += item.quantity
+            else:
+                lines[key] = [item.name, item.quantity]
+    return lines
+
+
+def remember_notified(head: Order, parts: list[Order]) -> None:
+    """Запомнить, что шеф видит сейчас: от этого снимка считается следующая сводка."""
+    head.notified_lines = group_lines(parts)
+    head.notified_total = sum(p.total_cents for p in parts)
+    head.changes_since = None
+
+
+def mark_changed(head: Order) -> None:
+    """Была правка: сводка уйдёт шефу через N минут после ПОСЛЕДНЕЙ правки."""
+    head.changes_since = utcnow()
+
+
+def change_lines(head: Order, parts: list[Order]) -> list[str]:
+    """
+    Разница «шеф видел → стало»: ["Суп 2 → 3", "➕ Салат 1", "➖ Хачапури (было 2)"].
+
+    Пусто — по итогу ничего не изменилось (клиент поменял и вернул обратно).
+    """
+    before = head.notified_lines or {}
+    after = group_lines(parts)
+    lines = []
+    for key in list(before) + [k for k in after if k not in before]:
+        old = before.get(key, [None, 0])
+        new = after.get(key, [None, 0])
+        name = new[0] or old[0]
+        if old[1] == new[1]:
             continue
-        issue_item = await session.get(IssueItem, item.issue_item_id)
-        if issue_item is None or not issue_item.is_active:
-            continue  # блюдо успели снять с продажи — в корзину не вернётся
-        existing = await session.scalar(
-            select(CartItem).where(CartItem.customer_id == order.customer_id, CartItem.issue_item_id == issue_item.id)
-        )
-        if existing:
-            existing.quantity += item.quantity
+        if old[1] == 0:
+            lines.append(f"➕ {name} {new[1]}")
+        elif new[1] == 0:
+            lines.append(f"➖ {name} (было {old[1]})")
         else:
-            session.add(CartItem(customer_id=order.customer_id, issue_item_id=issue_item.id, quantity=item.quantity))
-    await session.delete(order)
+            lines.append(f"{name} {old[1]} → {new[1]}")
+    return lines
+
+
+async def heads_with_changes(session: AsyncSession, *, older_than_minutes: int | None = None, issue: Issue | None = None) -> list[Order]:
+    """
+    Заказы с неотправленной сводкой изменений.
+
+    older_than_minutes — только те, где последняя правка была раньше N минут
+    назад (фоновая задача); issue — все такие в выпуске (при закрытии приёма).
+    """
+    query = select(Order).where(Order.changes_since.is_not(None)).order_by(Order.id)
+    if older_than_minutes is not None:
+        query = query.where(Order.changes_since <= utcnow() - timedelta(minutes=older_than_minutes))
+    if issue is not None:
+        query = query.where(Order.issue_id == issue.id)
+    return list(await session.scalars(query))
+
+
+async def edit_quantity(session: AsyncSession, order: Order, issue_item: IssueItem, delta: int) -> list[Order]:
+    """
+    −/+ в уже оформленном заказе (решение от 29.11).
+
+    «+» добавляет в последнюю часть заказа, «−» убирает начиная с последней.
+    Часть, в которой не осталось ни одной позиции, отменяется — её пост в
+    группе удаляет вызывающий код (возвращаем такие части).
+    Всё убрать нельзя: для этого есть «❌ Отменить» (честнее для шефа).
+    """
+    if not is_editable(order):
+        raise ServiceError("Заказ уже отдан — изменить его можно только через шефа.")
+    # Снятое с продажи блюдо можно убрать из заказа, но не добавить.
+    if issue_item.issue_id != order.issue_id or (delta > 0 and not issue_item.is_active):
+        raise ServiceError("Этого блюда уже нет в лавке.")
+    parts = await group_parts(session, order)
+    head = parts[0]
+    emptied: list[Order] = []
+    if delta > 0:
+        last = parts[-1]
+        item = next((i for i in last.items if i.issue_item_id == issue_item.id and not i.is_extra), None)
+        if item is None:
+            last.items.append(
+                OrderItem(
+                    issue_item_id=issue_item.id,
+                    name=issue_item.name,
+                    portion=issue_item.portion,
+                    price_cents=issue_item.price_cents,
+                    quantity=delta,
+                )
+            )
+        else:
+            item.quantity += delta
+    else:
+        total_now = sum(q for _, q in group_lines(parts).values())
+        if total_now + delta <= 0:
+            raise ServiceError("Чтобы убрать всё — отмените заказ кнопкой «❌ Отменить».")
+        for part in reversed(parts):
+            item = next((i for i in part.items if i.issue_item_id == issue_item.id and not i.is_extra), None)
+            if item is None:
+                continue
+            item.quantity -= 1
+            if item.quantity <= 0:
+                part.items.remove(item)
+            if not part.items and part is not head:
+                await cancel_order(session, part, by="customer")
+                emptied.append(part)
+            break
+        else:
+            raise ServiceError("Этого блюда нет в заказе.")
+    mark_changed(head)
     await session.flush()
-
-
-async def orders_to_confirm(session: AsyncSession, minutes: int) -> list[Order]:
-    """Заказы, у которых окно правки истекло, а подтверждения ещё не было."""
-    border = utcnow() - timedelta(minutes=minutes)
-    result = await session.scalars(
-        select(Order)
-        .where(Order.confirmed_at.is_(None), Order.status == OrderStatus.ACCEPTED, Order.created_at <= border)
-        .order_by(Order.id)
-    )
-    return list(result)
-
-
-async def unconfirmed_issue_orders(session: AsyncSession, issue: Issue) -> list[Order]:
-    """Неподтверждённые заказы выпуска — их подтверждаем сразу при закрытии приёма."""
-    result = await session.scalars(
-        select(Order)
-        .where(Order.issue_id == issue.id, Order.confirmed_at.is_(None), Order.status == OrderStatus.ACCEPTED)
-        .order_by(Order.id)
-    )
-    return list(result)
+    return emptied
 
 
 async def is_reorder(session: AsyncSession, order: Order) -> bool:
@@ -364,7 +454,7 @@ async def is_reorder(session: AsyncSession, order: Order) -> bool:
 
 
 def mark_confirmed(order: Order) -> None:
-    """Отметить заказ сформированным (окно правки закрыто)."""
+    """Отметить, что шеф и группа узнали о заказе (с 29.11 — сразу при оформлении)."""
     order.confirmed_at = utcnow()
 
 
@@ -387,6 +477,8 @@ async def cancel_customer_issue(
         raise ServiceError("Этот заказ уже нельзя отменить.")
     for order in parts:
         await cancel_order(session, order, by="customer")
+    # Заказ отменён целиком — сводка изменений больше не нужна: шеф узнает об отмене сразу.
+    parts[0].changes_since = None
     return parts
 
 
@@ -489,6 +581,7 @@ class CustomerSummary:
     delivery_type: str
     address: str | None
     map_url: str | None = None
+    address_note: str | None = None  # как найти: подъезд, этаж, ориентир
     recipient_id: int | None = None  # None — заказ себе
     orderer_name: str | None = None  # кто заказал (для подарка — заказчик)
     payer: str | None = None  # кто платит за подарок: "customer" / "recipient"
@@ -535,6 +628,7 @@ def summarize_by_customer(orders: list[Order]) -> list[CustomerSummary]:
                 delivery_type=order.delivery_type,
                 address=order.address,
                 map_url=order.map_url,
+                address_note=order.address_note,
                 recipient_id=order.recipient_id,
                 payer=order.payer,
             )
@@ -543,6 +637,7 @@ def summarize_by_customer(orders: list[Order]) -> list[CustomerSummary]:
             summary.name, summary.phone, summary.username = order.name, order.phone, order.username
             summary.delivery_type, summary.address = order.delivery_type, order.address
             summary.map_url = order.map_url
+            summary.address_note = order.address_note
         if order.recipient_id is not None:
             customer = order.customer
             summary.orderer_name = customer.name or (f"@{customer.username}" if customer.username else "клиент")

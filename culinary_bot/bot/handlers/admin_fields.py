@@ -60,17 +60,48 @@ FIELD_PROMPTS: dict[str, str] = {
 CLEARABLE = {"emoji", "description", "portion", "composition", "photo_file_id", "header", "footer", "pickup_address", "chef_contact"}
 
 
+async def current_value(session: AsyncSession, entity: str, obj_id: int, field: str) -> str | None:
+    """
+    Текущее значение поля — показать его шефу, чтобы поправить, а не набирать
+    заново (решение от 29.11). Фото текстом не покажешь — для него None.
+    """
+    if field == "photo_file_id":
+        return None
+    try:
+        if entity == "dish":
+            obj = await catalog_service.get_dish(session, obj_id)
+        elif entity == "issue":
+            obj = await issue_service.get_issue(session, obj_id)
+        elif entity == "item":
+            obj = await issue_service.get_item(session, obj_id)
+        elif entity == "setting":
+            return await settings_service.get_value(session, field)
+        else:
+            return None
+    except ServiceError:
+        return None
+    value = getattr(obj, field, None)
+    if field == "price_cents" and value is not None:
+        # Цену показываем так, как её вводят: «10.5», без знака евро.
+        return f"{value / 100:g}"
+    return str(value) if value else None
+
+
 @router.callback_query(FieldCb.filter(F.clear.is_(False)))
-async def cb_edit_field(callback: CallbackQuery, callback_data: FieldCb, state: FSMContext) -> None:
-    """Нажата кнопка «✏️ ...» — спросить новое значение."""
+async def cb_edit_field(callback: CallbackQuery, callback_data: FieldCb, state: FSMContext, session: AsyncSession) -> None:
+    """Нажата кнопка «✏️ ...» — спросить новое значение и показать текущее."""
     field = callback_data.field
     if field not in FIELD_PROMPTS:
         await callback.answer("Это поле нельзя изменить.", show_alert=True)
         return
     await state.set_state(EditField.value)
     await state.update_data(entity=callback_data.entity, obj_id=callback_data.obj_id, field=field)
+    now = await current_value(session, callback_data.entity, callback_data.obj_id, field)
     kb = keyboards.skip_field(callback_data.entity, callback_data.obj_id, field) if field in CLEARABLE else None
-    await callback.message.answer(FIELD_PROMPTS[field] + "\n\n<i>/cancel — отменить</i>", reply_markup=kb)
+    await callback.message.answer(
+        FIELD_PROMPTS[field] + texts.current_value_hint(now) + "\n\n<i>/cancel — отменить</i>",
+        reply_markup=keyboards.with_copy(now, kb),
+    )
     await callback.answer()
 
 

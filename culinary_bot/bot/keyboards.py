@@ -11,7 +11,13 @@ InlineKeyboardBuilder — помощник aiogram: добавляем кноп�
 а `adjust(2, 1)` раскладывает их по рядам (2 в первом ряду, 1 во втором...).
 """
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import (
+    CopyTextButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from culinary_bot import texts
@@ -31,6 +37,7 @@ from culinary_bot.bot.callbacks import (
     LeftCb,
     ListCb,
     MyOrderCb,
+    OrderEditCb,
     PickCb,
     ProfileCb,
     SetCb,
@@ -43,6 +50,31 @@ from culinary_bot.services.money import format_price
 # ---------------------------------------------------------------------------
 # Общее: стрелки страниц
 # ---------------------------------------------------------------------------
+
+
+COPY_LIMIT = 256  # Telegram копирует кнопкой не больше 256 символов
+
+
+def copy_button(value: str | None) -> InlineKeyboardButton | None:
+    """
+    Кнопка «📋 Скопировать» — кладёт текст в буфер обмена (решение от 29.11).
+
+    Подставить старый текст прямо в поле ввода Telegram боту не даёт, поэтому
+    так: скопировал → вставил → поправил → отправил. Длинный текст (больше
+    256 символов) кнопкой не скопировать — тогда помогает нажатие на сам текст.
+    """
+    if not value or len(value) > COPY_LIMIT:
+        return None
+    return InlineKeyboardButton(text="📋 Скопировать", copy_text=CopyTextButton(text=value))
+
+
+def with_copy(value: str | None, markup: InlineKeyboardMarkup | None = None) -> InlineKeyboardMarkup | None:
+    """Добавить «📋 Скопировать» первой строкой к клавиатуре (или сделать клавиатуру из неё одной)."""
+    button = copy_button(value)
+    if button is None:
+        return markup
+    rows = [[button]] + (markup.inline_keyboard if markup else [])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def nav_row(page: int, pages: int, make_cb) -> list[InlineKeyboardButton]:
@@ -266,12 +298,35 @@ def payer_choice() -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
+def developer_url() -> str | None:
+    """Ссылка на разработчика из .env (DEVELOPER_CONTACT) или None, если не задан."""
+    from culinary_bot.config import settings
+    from culinary_bot.services.settings import normalize_username
+
+    if not settings.developer_contact:
+        return None
+    try:
+        return f"https://t.me/{normalize_username(settings.developer_contact)}"
+    except Exception:  # опечатка в .env не должна ломать экран — просто без кнопки
+        return None
+
+
+def help_button() -> InlineKeyboardMarkup | None:
+    """«✉️ Написать разработчику» под /help."""
+    url = developer_url()
+    if url is None:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✉️ Написать разработчику", url=url)]])
+
+
 def my_data(recipients: list[Recipient]) -> InlineKeyboardMarkup:
-    """Кнопки экрана «👤 Мои данные»."""
+    """Кнопки экрана «👤 Мои данные» (внизу — «🛠 Помощь с ботом», если задан контакт разработчика)."""
     kb = InlineKeyboardBuilder()
     kb.button(text="✏️ Изменить мои данные", callback_data=ProfileCb(action="edit"))
     for r in recipients:
         kb.button(text=f"🗑 {r.short()}", callback_data=ProfileCb(action="del_rec", rid=r.id))
+    if developer_url():
+        kb.button(text="🛠 Помощь с ботом", callback_data=ProfileCb(action="help"))
     kb.adjust(1)
     return kb.as_markup()
 
@@ -279,7 +334,19 @@ def my_data(recipients: list[Recipient]) -> InlineKeyboardMarkup:
 def keep_previous(value: str) -> InlineKeyboardMarkup:
     """Кнопка «Оставить: <прежнее значение>» при изменении данных."""
     shown = value if len(value) <= 30 else value[:29] + "…"
-    return single(f"Оставить: {shown}", "keep")
+    # «📋 Скопировать» — чтобы поправить прежнее, а не набирать заново.
+    return with_copy(value if not value.startswith("📍") else None, single(f"Оставить: {shown}", "keep"))
+
+
+def note_choice(previous: str | None) -> InlineKeyboardMarkup:
+    """«Как найти»: «Оставить: прежнее» (если было) и «Пропустить»."""
+    kb = InlineKeyboardBuilder()
+    if previous:
+        shown = previous if len(previous) <= 30 else previous[:29] + "…"
+        kb.button(text=f"Оставить: {shown}", callback_data=CheckoutCb(action="keep"))
+    kb.button(text="Пропустить", callback_data=CheckoutCb(action="skip_note"))
+    kb.adjust(1)
+    return with_copy(previous, kb.as_markup())
 
 
 def delivery_choice() -> InlineKeyboardMarkup:
@@ -292,7 +359,7 @@ def delivery_choice() -> InlineKeyboardMarkup:
 def my_order(order: Order, *, editable: bool, issue_open: bool, chef_url: str | None) -> InlineKeyboardMarkup | None:
     """
     Кнопки под заказом клиента:
-    ✏️ Изменить (первые минуты), ❌ Отменить, ➕ Дозаказать (пока лавка открыта),
+    ✏️ Изменить (до выдачи), ➕ Дозаказать (пока лавка открыта), ❌ Отменить,
     ✉️ Написать шефу.
     """
     kb = InlineKeyboardBuilder()
@@ -306,6 +373,34 @@ def my_order(order: Order, *, editable: bool, issue_open: bool, chef_url: str | 
         kb.button(text=texts.BTN_WRITE_CHEF, url=chef_url)
     kb.adjust(2, 2)
     return kb.as_markup() if kb.buttons else None
+
+
+def order_editor(order_id: int, items: list[IssueItem], qty: dict[int, int], total_text: str, page: int = 0) -> InlineKeyboardMarkup:
+    """
+    −/+ прямо в оформленном заказе — как полный список лавки, но меняет заказ.
+
+    Каждое нажатие сразу сохраняется; шефу изменения придут сводкой позже.
+    """
+    shown, page, pages = paging.page_of(items, page, paging.CLIENT_LIST_PAGE)
+    kb = InlineKeyboardBuilder()
+    for item in shown:
+        name = item.name if len(item.name) <= 22 else item.name[:21] + "…"
+        kb.row(
+            InlineKeyboardButton(
+                text=f"{item.position:02d} {name} · {format_price(item.price_cents)}",
+                callback_data=OrderEditCb(action="noop").pack(),
+            )
+        )
+        kb.row(
+            InlineKeyboardButton(text="−", callback_data=OrderEditCb(action="minus", order_id=order_id, item_id=item.id, page=page).pack()),
+            InlineKeyboardButton(text=str(qty.get(item.id, 0)), callback_data=OrderEditCb(action="noop").pack()),
+            InlineKeyboardButton(text="+", callback_data=OrderEditCb(action="plus", order_id=order_id, item_id=item.id, page=page).pack()),
+        )
+    nav = nav_row(page, pages, lambda p: OrderEditCb(action="page", order_id=order_id, page=p))
+    if nav:
+        kb.row(*nav)
+    kb.row(InlineKeyboardButton(text=f"✅ Готово · {total_text}", callback_data=OrderEditCb(action="done", order_id=order_id).pack()))
+    return kb.as_markup()
 
 
 def confirm_cancel(order_id: int) -> InlineKeyboardMarkup:
@@ -477,6 +572,15 @@ def price_apply(item_id: int, cents: int) -> InlineKeyboardMarkup:
     kb.button(text="Да, ко всем заказам", callback_data=ItemCb(action="price_all", item_id=item_id, value=cents))
     kb.button(text="Нет, только для новых", callback_data=ItemCb(action="price_new", item_id=item_id, value=cents))
     kb.adjust(1)
+    return kb.as_markup()
+
+
+def work_post(issue_id: int) -> InlineKeyboardMarkup:
+    """После закрытия приёма: написать в группу «лавка ушла в работу» или пропустить."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✍️ Написать пост", callback_data=IssueCb(action="work_post", issue_id=issue_id))
+    kb.button(text="Пропустить", callback_data=IssueCb(action="work_post_skip", issue_id=issue_id))
+    kb.adjust(2)
     return kb.as_markup()
 
 
@@ -676,6 +780,8 @@ def stock_list(
     kb.row(InlineKeyboardButton(text=f"🛒 Оформить → {total_text}", callback_data=StockCb(action="checkout").pack()))
     if lavka_link:
         kb.row(InlineKeyboardButton(text="🍽 Меню лавки →", callback_data=CardCb(action="show", index=0).pack()))
+    # Выход есть всегда — раньше без открытой лавки с этого экрана некуда было уйти (замечание 29.11).
+    kb.row(InlineKeyboardButton(text="✖ Закрыть", callback_data=StockCb(action="close").pack()))
     return kb.as_markup()
 
 
@@ -716,6 +822,7 @@ def stock_add_confirm(order_id: int) -> InlineKeyboardMarkup:
 def stock_open() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🧺 Посмотреть", callback_data=StockCb(action="open"))
+    kb.button(text="Не сейчас", callback_data=StockCb(action="dismiss"))
     return kb.as_markup()
 
 

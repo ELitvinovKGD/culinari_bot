@@ -10,14 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot import texts
 from culinary_bot.bot import keyboards, publisher
-from culinary_bot.bot.callbacks import MyOrderCb
+from culinary_bot.bot.callbacks import MyOrderCb, OrderEditCb
 from culinary_bot.bot.handlers import client_menu
 from culinary_bot.bot.ui import replace_message
-from culinary_bot.config import settings
-from culinary_bot.db.models import Customer, IssueKind, IssueStatus, Order, OrderStatus
+from culinary_bot.db.models import Customer, IssueItem, IssueKind, IssueStatus, Order, OrderStatus
 from culinary_bot.services import ServiceError
 from culinary_bot.services import orders as order_service
 from culinary_bot.services import settings as settings_service
+from culinary_bot.services.money import format_price
 
 router = Router(name="client_orders")
 
@@ -26,12 +26,12 @@ async def order_keyboard(session: AsyncSession, order: Order):
     """
     Кнопки под заказом клиента.
 
-    «✏️ Изменить» относится к последней части (основной заказ или добавка),
-    пока у неё идёт окно правки. «❌ Отменить» отменяет заказ в выпуске целиком.
+    «✏️ Изменить» — −/+ во всём заказе (основной + добавки), пока заказ не отдан.
+    «❌ Отменить» отменяет заказ в выпуске целиком.
     """
     return keyboards.my_order(
         order,
-        editable=order_service.is_editable(order, settings.order_edit_minutes),
+        editable=order_service.is_editable(order),
         issue_open=order.issue.status == IssueStatus.OPEN,
         chef_url=await settings_service.get_chef_contact_url(session),
     )
@@ -91,22 +91,87 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await message.answer("Отменено.")
 
 
+async def editor_screen(session: AsyncSession, order: Order, page: int = 0):
+    """
+    (текст, клавиатура) правки заказа: позиции лавки с количеством из ВСЕХ частей.
+
+    Блюда вне лавки (🧺) и «от шефа» здесь не меняются — их показываем
+    текстом: у первых своя бронь остатка, вторые добавил шеф.
+    """
+    parts = await order_service.group_parts(session, order)
+    lines = order_service.group_lines(parts)
+    lavka_ids = {i.id for i in order.issue.items}
+    qty = {int(k): v[1] for k, v in lines.items() if int(k) in lavka_ids}
+    # Снятое с продажи блюдо, которое уже в заказе, тоже показываем — чтобы его можно было убрать.
+    items = [i for i in order.issue.items if i.is_active or i.id in qty]
+    fixed = [
+        f"• {texts.esc(it.name)} × {it.quantity}" + (" (от шефа)" if it.is_extra else " 🧺")
+        for p in parts
+        for it in p.items
+        if it.is_extra or it.issue_item_id not in lavka_ids
+    ]
+    total = sum(p.total_cents for p in parts)
+    text = texts.order_editor_text(order.issue, total, fixed)
+    return text, keyboards.order_editor(parts[0].id, items, qty, format_price(total), page)
+
+
+async def own_order(session: AsyncSession, customer: Customer, order_id: int) -> Order:
+    """Заказ по номеру из кнопки — только СВОЙ (иначе подделанной кнопкой можно менять чужой)."""
+    order = await order_service.get_order(session, order_id)
+    if order.customer_id != customer.id:  # БЕЗОПАСНОСТЬ
+        raise ServiceError("Заказ не найден.")
+    return order
+
+
 @router.callback_query(MyOrderCb.filter(F.action == "edit"))
 async def cb_edit(callback: CallbackQuery, callback_data: MyOrderCb, session: AsyncSession, customer: Customer) -> None:
-    """«✏️ Изменить»: заказ возвращается в корзину, клиент правит и оформляет снова."""
+    """«✏️ Изменить»: −/+ прямо в заказе, до выдачи (решение от 29.11, ответ шефа №9)."""
     try:
-        order = await order_service.get_order(session, callback_data.order_id)
-        if order.customer_id != customer.id:  # БЕЗОПАСНОСТЬ: только свой заказ
-            raise ServiceError("Заказ не найден.")
-        issue = order.issue
-        await order_service.revert_to_cart(session, order, settings.order_edit_minutes)
+        order = await own_order(session, customer, callback_data.order_id)
+        if not order_service.is_editable(order):
+            raise ServiceError("Заказ уже отдан — изменить его можно только через шефа.")
     except ServiceError as error:
         await callback.answer(str(error), show_alert=True)
         return
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(texts.order_reverted())
-    text, kb = await client_menu.list_view(session, customer, issue)
+    text, kb = await editor_screen(session, order)
     await callback.message.answer(text, reply_markup=kb)
+    await callback.answer()
+
+
+@router.callback_query(OrderEditCb.filter())
+async def cb_editor(
+    callback: CallbackQuery, callback_data: OrderEditCb, session: AsyncSession, customer: Customer, bot: Bot
+) -> None:
+    """−/+ / страницы / «Готово» на экране правки заказа."""
+    action = callback_data.action
+    if action == "noop":
+        await callback.answer()
+        return
+    try:
+        order = await own_order(session, customer, callback_data.order_id)
+        if action in ("plus", "minus"):
+            item = await session.get(IssueItem, callback_data.item_id)
+            if item is None:
+                raise ServiceError(texts.SOMETHING_WRONG)
+            emptied = await order_service.edit_quantity(session, order, item, +1 if action == "plus" else -1)
+            for part in emptied:
+                # Добавка опустела и отменена — её анонимный пост в группе больше не нужен.
+                await publisher.delete_order_post(bot, session, part)
+    except ServiceError as error:
+        await callback.answer(str(error), show_alert=True)
+        return
+    if action == "done":
+        parts = await order_service.group_parts(session, order)
+        summary = order_service.summarize_by_customer(parts)[0]
+        await replace_message(
+            callback,
+            texts.issue_order_card(order.issue, summary, texts.ORDER_STATUS_LABEL[OrderStatus.ACCEPTED])
+            + "\n\n✅ Сохранено. Шеф увидит изменения через 10 минут.",
+            await order_keyboard(session, parts[-1]),
+        )
+    else:
+        text, kb = await editor_screen(session, order, callback_data.page)
+        await replace_message(callback, text, kb)
     await callback.answer()
 
 
@@ -147,16 +212,16 @@ async def cb_cancel_yes(
     await replace_message(callback, f"Заказ{who} в «{texts.esc(order.issue.title)}» отменён.")
     await callback.answer("Заказ отменён")
     for part in cancelled:
-        if part.confirmed_at is None:
-            continue  # отменён в окне правки: шеф и группа о нём ещё не знали
         await publisher.delete_order_post(bot, session, part)
-        # Кнопка «Предложить как дополнительные блюда» — только при закрытой
-        # лавке: пока приём открыт, порции не ограничены, предлагать нечего.
-        closed = part.issue.kind == IssueKind.LAVKA and part.issue.status == IssueStatus.CLOSED
-        await publisher.notify_admins(
-            bot,
-            session,
-            texts.cancel_notification(part, "customer"),
-            keyboards.cancel_notification(part.id, part.issue_id) if closed else None,
-            cancels=True,
-        )
+    # Одно сообщение шефу на весь заказ (основной + добавки), сразу.
+    # Кнопка «Предложить как дополнительные блюда» — только при закрытой
+    # лавке: пока приём открыт, порции не ограничены, предлагать нечего.
+    head = cancelled[0]
+    closed = head.issue.kind == IssueKind.LAVKA and head.issue.status == IssueStatus.CLOSED
+    await publisher.notify_admins(
+        bot,
+        session,
+        texts.group_cancel_notification(cancelled),
+        keyboards.cancel_notification(head.id, head.issue_id) if closed else None,
+        cancels=True,
+    )

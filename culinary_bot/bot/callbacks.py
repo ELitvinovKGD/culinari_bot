@@ -175,6 +175,19 @@ class LeftCb(CallbackData, prefix="left"):
     page: int = 0
 
 
+class OrderEditCb(CallbackData, prefix="oedit"):
+    """
+    Правка оформленного заказа клиентом (решение от 29.11): plus, minus, page, done, noop.
+
+    order_id — любая часть заказа (основной или добавка), item_id — позиция лавки.
+    """
+
+    action: str
+    order_id: int = 0
+    item_id: int = 0
+    page: int = 0
+
+
 class ExtraCb(CallbackData, prefix="extra"):
     """
     Неразобранные дополнительные блюда при завершении лавки:

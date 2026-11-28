@@ -109,7 +109,10 @@ Admin, AdminInvite, Setting — отдельно
 | status | `accepted` / `delivered` / `cancelled` |
 | name, phone, username, delivery_type, address, latitude, longitude, comment | Снимок данных клиента |
 | recipient_id, payer | Заказ другому получателю: кому (recipients) и кто платит (`customer` / `recipient`). Для заказа себе — пусто |
-| confirmed_at | Пусто — идёт окно правки (10 мин): клиент может «✏️ Изменить», шеф ещё не знает. Заполнено — заказ сформирован, пост и уведомление отправлены |
+| confirmed_at | Когда шеф и группа узнали о заказе — с 29.11 сразу при оформлении |
+| changes_since | У первой части заказа: время последней правки, о которой шеф ещё не знает. Фоновая задача шлёт сводку через 10 мин и очищает поле |
+| notified_lines / notified_total | Что шеф видел в последний раз (позиции и сумма) — от этого считается «было → стало» |
+| address_note | «Как найти»: подъезд, этаж, домофон, ориентир (также у customers и recipients) |
 | group_message_id, group_message_sent_at | Пост о заказе в группе (удаляется при отмене в течение 48 ч) |
 | cancelled_by | `customer` / `admin` |
 

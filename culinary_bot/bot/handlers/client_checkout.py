@@ -33,10 +33,9 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot import texts
-from culinary_bot.bot import keyboards
+from culinary_bot.bot import jobs, keyboards
 from culinary_bot.bot.callbacks import CheckoutCb
 from culinary_bot.bot.handlers import client_orders
-from culinary_bot.config import settings
 from culinary_bot.db.models import Customer, DeliveryType, IssueKind, PayerType
 from culinary_bot.services import ServiceError, geocode
 from culinary_bot.services import customers as customer_service
@@ -67,7 +66,7 @@ class Checkout(StatesGroup):
     delivery = State()  # ждём нажатия кнопки «Доставка/Самовывоз»
     address = State()  # адрес: текст, точка или ссылка из Google Maps
     point = State()  # после текстового адреса: точка на карте по желанию
-    address_note = State()  # после точки: подъезд, этаж, ориентир
+    address_note = State()  # «Как найти»: подъезд, этаж, домофон, ориентир (для всех, после адреса)
     rec_name = State()  # имя получателя
     rec_phone = State()  # телефон получателя
     comment = State()
@@ -135,7 +134,12 @@ async def ask_contact_or_saved(message: Message, state: FSMContext, customer: Cu
     if customer.has_saved_data():
         await message.answer(
             texts.saved_data_question(
-                customer.name, customer.phone, customer.delivery_type, customer.address, customer.latitude is not None
+                customer.name,
+                customer.phone,
+                customer.delivery_type,
+                customer.address,
+                customer.latitude is not None,
+                customer.address_note,
             ),
             reply_markup=keyboards.saved_data(allow_gift=allow_gift),
         )
@@ -250,6 +254,9 @@ async def cb_keep(callback: CallbackQuery, state: FSMContext, session: AsyncSess
         await ask_delivery(callback.message, state, session, customer)
     elif current == Checkout.address.state:
         await state.update_data(address=customer.address, latitude=customer.latitude, longitude=customer.longitude)
+        await ask_note(callback.message, state, customer)
+    elif current == Checkout.address_note.state:
+        await state.update_data(address_note=customer.address_note)
         await address_done(callback.message, state, session, customer)
     await callback.answer()
 
@@ -263,7 +270,7 @@ async def cb_keep(callback: CallbackQuery, state: FSMContext, session: AsyncSess
 async def ask_address(message: Message, state: FSMContext, customer: Customer | None = None) -> None:
     data = await state.get_data()
     await state.set_state(Checkout.address)
-    await state.update_data(address=None, latitude=None, longitude=None, found_address=None)
+    await state.update_data(address=None, latitude=None, longitude=None, found_address=None, address_note=None)
     kb = None
     if customer is not None and data.get("editing") and data.get("mode") != "rec":
         if customer.address or customer.latitude is not None:
@@ -307,20 +314,36 @@ async def on_location(message: Message, state: FSMContext) -> None:
 
 
 async def ask_point_note(message: Message, state: FSMContext, lat: float, lon: float, found: str | None = None) -> None:
-    """Точка без текстового адреса: определить адрес по карте и спросить подъезд/этаж."""
+    """Точка без текстового адреса: определить адрес по карте, дальше — «Как найти»."""
     if found is None:
         found = await geocode.reverse(lat, lon)
-    await state.update_data(latitude=lat, longitude=lon, found_address=found)
+    await state.update_data(latitude=lat, longitude=lon, address=found)
+    hint = f"📍 Точка получена. Похоже, это: <b>{texts.esc(found)}</b>" if found else "📍 Точка получена."
+    await message.answer(hint)
+    await ask_note(message, state)
+
+
+async def ask_note(message: Message, state: FSMContext, customer: Customer | None = None) -> None:
+    """
+    «Как найти» — отдельный шаг для всех, кто выбрал доставку (решение от 29.11).
+
+    Храним отдельно от адреса: в таблице «Доставка» своя колонка, и адрес
+    остаётся чистым (его копируют в навигатор). При изменении своих данных
+    предлагаем прежнее значение одной кнопкой.
+    """
+    data = await state.get_data()
     await state.set_state(Checkout.address_note)
-    hint = f"\n📍 Похоже, это: <b>{texts.esc(found)}</b>" if found else ""
-    await message.answer(texts.ASK_ADDRESS_NOTE + hint, reply_markup=keyboards.single("Пропустить", "skip_note"))
+    previous = None
+    if customer is not None and data.get("editing") and data.get("mode") != "rec":
+        previous = customer.address_note
+    await message.answer(texts.ASK_ADDRESS_NOTE, reply_markup=keyboards.note_choice(previous))
 
 
 @router.message(Checkout.point, F.location)
 async def on_point(message: Message, state: FSMContext, session: AsyncSession, customer: Customer) -> None:
     """Точка после текстового адреса — адрес уже есть, просто добавляем координаты."""
     await state.update_data(latitude=message.location.latitude, longitude=message.location.longitude)
-    await address_done(message, state, session, customer)
+    await ask_note(message, state, customer)
 
 
 @router.message(Checkout.point, F.text)
@@ -332,30 +355,27 @@ async def on_point_text(message: Message, state: FSMContext, session: AsyncSessi
         await message.answer("Отправьте точку (📎 → Геопозиция) или ссылку из Google Maps — или нажмите «Пропустить».")
         return
     await state.update_data(latitude=coords[0], longitude=coords[1])
-    await address_done(message, state, session, customer)
+    await ask_note(message, state, customer)
 
 
 @router.callback_query(Checkout.point, CheckoutCb.filter(F.action == "skip_point"))
 async def cb_skip_point(callback: CallbackQuery, state: FSMContext, session: AsyncSession, customer: Customer) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
-    await address_done(callback.message, state, session, customer)
+    await ask_note(callback.message, state, customer)
     await callback.answer()
 
 
 @router.message(Checkout.address_note, F.text)
 async def on_address_note(message: Message, state: FSMContext, session: AsyncSession, customer: Customer) -> None:
-    """Уточнение к точке: адрес из карт (если нашёлся) + то, что написал клиент."""
-    data = await state.get_data()
-    parts = [data.get("found_address"), message.text.strip()[:300]]
-    await state.update_data(address=", ".join(x for x in parts if x))
+    """«Как найти» — отдельным полем, адрес не трогаем."""
+    await state.update_data(address_note=message.text.strip()[:300])
     await address_done(message, state, session, customer)
 
 
 @router.callback_query(Checkout.address_note, CheckoutCb.filter(F.action == "skip_note"))
 async def cb_skip_note(callback: CallbackQuery, state: FSMContext, session: AsyncSession, customer: Customer) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
-    data = await state.get_data()
-    await state.update_data(address=data.get("found_address"))
+    await state.update_data(address_note=None)
     await address_done(callback.message, state, session, customer)
     await callback.answer()
 
@@ -380,6 +400,7 @@ async def finish_contact(message: Message, state: FSMContext, customer: Customer
         address=data.get("address"),
         latitude=data.get("latitude"),
         longitude=data.get("longitude"),
+        address_note=data.get("address_note"),
     )
     if data.get("mode") == "profile":
         await state.clear()
@@ -486,6 +507,7 @@ async def finish_recipient(message: Message, state: FSMContext, session: AsyncSe
             address=data.get("address"),
             latitude=data.get("latitude"),
             longitude=data.get("longitude"),
+            address_note=data.get("address_note"),
         )
     except ServiceError as error:
         await message.answer(str(error))
@@ -584,6 +606,8 @@ async def place(message: Message, state: FSMContext, session: AsyncSession, cust
         await message.answer(str(error))
         return
 
+    # Шефу и в группу — сразу (решение от 29.11); добавка шефу придёт сводкой.
+    await jobs.announce_order(message.bot, session, order)
     kb = await client_orders.order_keyboard(session, order)
     summary = order_service.summarize_by_customer(parts + [order])[0]
     if base is None and not order.is_gift:
@@ -593,7 +617,7 @@ async def place(message: Message, state: FSMContext, session: AsyncSession, cust
         await message.answer(
             f"🎁 <b>Заказ получателю {texts.esc(order.name)} принят</b>\n\n{texts.summary_lines(summary)}\n\n"
             f"Итого: {format_price(order.total_cents)}{texts.payer_note(summary)}\n\n"
-            f"Изменить заказ можно в течение {settings.order_edit_minutes} минут.",
+            "Изменить или отменить заказ можно до выдачи — «🧾 Мои заказы».",
             reply_markup=kb,
         )
     else:
@@ -626,6 +650,7 @@ async def place_stock(message: Message, session: AsyncSession, customer: Custome
         await message.answer(str(error))
         return
 
+    await jobs.announce_order(message.bot, session, order)
     kb = await client_orders.order_keyboard(session, order)
     parts = [
         o

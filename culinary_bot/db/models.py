@@ -37,6 +37,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from culinary_bot.db.base import Base
@@ -130,6 +131,9 @@ class Customer(Base):
     # Float здесь допустим: координаты — не деньги, крошечная неточность не важна.
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
+    # Как найти: подъезд, этаж, домофон, ориентир (решение от 29.11). Отдельно от адреса —
+    # в таблице «Доставка» своя колонка «Как найти».
+    address_note: Mapped[str | None] = mapped_column(Text)
 
     # Видел ли клиент уведомление о личных данных (показываем один раз).
     privacy_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -171,6 +175,9 @@ class Recipient(Base):
     address: Mapped[str | None] = mapped_column(Text)
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
+    # Как найти: подъезд, этаж, домофон, ориентир (решение от 29.11). Отдельно от адреса —
+    # в таблице «Доставка» своя колонка «Как найти».
+    address_note: Mapped[str | None] = mapped_column(Text)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -411,6 +418,9 @@ class Order(Base):
     address: Mapped[str | None] = mapped_column(Text)
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
+    # Как найти: подъезд, этаж, домофон, ориентир (решение от 29.11). Отдельно от адреса —
+    # в таблице «Доставка» своя колонка «Как найти».
+    address_note: Mapped[str | None] = mapped_column(Text)
     comment: Mapped[str | None] = mapped_column(Text)
 
     # Заказ другому человеку: кому (запись из записной книжки) и кто платит.
@@ -418,10 +428,22 @@ class Order(Base):
     recipient_id: Mapped[int | None] = mapped_column(ForeignKey("recipients.id"), index=True)
     payer: Mapped[str | None] = mapped_column(String(16))
 
-    # Когда заказ «сформирован»: через 10 минут после оформления (время на правку)
-    # или раньше, если шеф закрыл приём. Пока None — клиент может нажать
-    # «✏️ Изменить», а шеф и группа о заказе ещё не знают.
+    # Когда шеф и группа узнали о заказе. С 29.11 — сразу при оформлении
+    # (раньше заказ 10 минут «дозревал»). Поле оставлено для истории.
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+    # Изменения заказа шефу приходят ОДНИМ сообщением через 10 минут после
+    # последней правки (решение от 29.11). Поля живут у первой части заказа
+    # («головы»: основной заказ, к которому клиент потом добавлял):
+    #   changes_since  — когда была последняя правка, ещё не отправленная шефу;
+    #   notified_lines — что шеф видел в последний раз: {"id позиции": [название, количество]};
+    #   notified_total — сумма, которую шеф видел в последний раз.
+    # По разнице «видел → стало» бот пишет «Суп 2 → 3, ➕ Салат 1».
+    changes_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    # JSONB в PostgreSQL (а не JSON): у JSON нет операции «равно», и запросы
+    # с DISTINCT по заказам падали бы. В SQLite (тесты) — обычный JSON.
+    notified_lines: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    notified_total: Mapped[int | None] = mapped_column(Integer)
 
     # Пост о заказе в группе: ID сообщения и время отправки
     # (удалить пост Telegram позволяет только в течение 48 часов).

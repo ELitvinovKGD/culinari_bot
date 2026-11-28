@@ -128,8 +128,8 @@ class Harness:
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
     async def time_passes(self) -> None:
-        """Окно правки истекло: фоновая задача подтверждает заказы (minutes=0 — сразу)."""
-        await jobs.confirm_due_orders(self.bot, self.maker, minutes=0)
+        """Прошло 10 минут: фоновая задача шлёт шефу сводки изменений (minutes=0 — сразу)."""
+        await jobs.send_due_changes(self.bot, self.maker, minutes=0)
 
     async def location(self, user_id: int, lat: float, lon: float) -> None:
         """Клиент отправил точку на карте."""
@@ -243,12 +243,11 @@ async def test_full_issue_flow(harness):
         order = await s.scalar(select(Order))
         assert order is not None, "заказ не создан"
         assert order.total_cents == 1000 + 2 * 1250
-        assert order.map_url and order.address == "подъезд 2, этаж 3"
-        assert order.group_message_id is None  # окно правки: пост ещё не отправлен
-    assert not any("Новый заказ" in t for t in h.fake.texts())
+        # «Как найти» — отдельным полем (решение от 29.11); адрес по карте в тестах не ищется.
+        assert order.map_url and order.address_note == "подъезд 2, этаж 3"
     assert "№" not in [t for t in h.fake.texts() if "Ваш заказ принят" in t][0]  # клиенту без номера
 
-    await h.time_passes()
+    # С 29.11 заказ уходит шефу и в группу сразу, без 10-минутного ожидания.
     async with h.maker() as s:
         order = await s.get(Order, order.id)
         assert order.confirmed_at is not None
@@ -278,17 +277,21 @@ async def test_full_issue_flow(harness):
         orders = list(await s.scalars(select(Order).order_by(Order.id)))
         assert len(orders) == 2 and orders[1].status == OrderStatus.ACCEPTED
 
-    # «✏️ Изменить» в окне правки: заказ уходит обратно в корзину, затем оформляем снова.
+    # «✏️ Изменить»: −/+ прямо в заказе; шефу — сводка через 10 минут после последней правки.
+    from culinary_bot.bot.callbacks import OrderEditCb
+
     await h.click(CLIENT, MyOrderCb(action="edit", order_id=orders[1].id))
-    async with h.maker() as s:
-        assert await s.get(Order, orders[1].id) is None
-    await h.click(CLIENT, ListCb(action="next"))
-    await h.click(CLIENT, CheckoutCb(action="confirm"))
-    await h.click(CLIENT, CheckoutCb(action="data_ok"))
-    await h.click(CLIENT, CheckoutCb(action="skip"))
-    async with h.maker() as s:
-        orders = list(await s.scalars(select(Order).order_by(Order.id)))
-        assert len(orders) == 2 and orders[1].status == OrderStatus.ACCEPTED
+    assert "Изменение заказа" in h.fake.texts()[-1]
+    await h.click(CLIENT, OrderEditCb(action="plus", order_id=orders[1].id, item_id=soup.id))
+    await h.click(CLIENT, OrderEditCb(action="minus", order_id=orders[1].id, item_id=soup.id))
+    await h.click(CLIENT, OrderEditCb(action="minus", order_id=orders[1].id, item_id=soup.id))
+    assert any("отмените заказ" in t for t in h.fake.texts()[-2:])  # последний суп — только отменой
+    await h.click(CLIENT, OrderEditCb(action="plus", order_id=orders[1].id, item_id=soup.id))
+    await h.click(CLIENT, OrderEditCb(action="done", order_id=orders[1].id))
+    assert not any("Изменение заказа</b> —" in t for t in h.fake.texts())  # шефу ещё ничего
+    await h.time_passes()
+    change = [t for t in h.fake.texts() if "Изменение заказа</b> —" in t]
+    assert change and "1 → 2" in change[-1] and "(было 10 €)" in change[-1]
 
     # --- Чужой клиент не может отменить чужой заказ --------------------
     await h.click(3, MyOrderCb(action="cancel_yes", order_id=orders[1].id))
@@ -302,16 +305,20 @@ async def test_full_issue_flow(harness):
 
     # --- Шеф: Excel, закрытие приёма, завершение ------------------------
     await h.click(OWNER, IssueCb(action="excel", issue_id=issue.id))
+    # Клиент поправил заказ после Excel и сразу — закрытие приёма: сводка уходит
+    # шефу без ожидания 10 минут, с предупреждением про устаревшую таблицу.
+    await h.click(CLIENT, OrderEditCb(action="plus", order_id=orders[1].id, item_id=soup.id))
     await h.click(OWNER, IssueCb(action="close", issue_id=issue.id))
     await h.click(OWNER, IssueCb(action="close_yes", issue_id=issue.id))
     async with h.maker() as s:
         assert (await s.get(Issue, issue.id)).status == IssueStatus.CLOSED
-        # Неподтверждённый (в окне правки) заказ подтверждён сразу при закрытии.
-        assert (await s.get(Order, orders[1].id)).confirmed_at is not None
+        assert (await s.get(Order, orders[1].id)).changes_since is None
     assert any("Приём заказов" in t and "закрыт" in t for t in h.fake.texts())
-    # Первый заказ клиент отменил, поэтому этот — «Новый заказ», а не дозаказ.
-    # Excel уже скачивали — в уведомлении предупреждение.
-    assert any("Новый заказ" in t and "Таблица изменилась" in t for t in h.fake.texts())
+    assert any("Изменение заказа" in t and "2 → 3" in t and "Таблица изменилась" in t for t in h.fake.texts())
+    # После закрытия менять ещё можно — до выдачи (ответ шефа №9).
+    await h.click(CLIENT, OrderEditCb(action="minus", order_id=orders[1].id, item_id=soup.id))
+    async with h.maker() as s:
+        assert (await s.get(Order, orders[1].id)).changes_since is not None
 
     await h.click(OWNER, IssueCb(action="announce", issue_id=issue.id))
     await h.send(OWNER, "Всё готово, развожу во вторник")
@@ -484,13 +491,13 @@ async def test_reorder_adds_to_order(harness, monkeypatch):
     await h.send(CLIENT, "557692377")
     await h.click(CLIENT, CheckoutCb(action="delivery"))
     await h.location(CLIENT, 42.28, 18.84)
-    assert "Похоже, это" in h.fake.texts()[-1]
+    assert "Похоже, это" in h.fake.texts()[-2]
     await h.send(CLIENT, "подъезд 2")
     await h.click(CLIENT, CheckoutCb(action="skip"))
     await h.time_passes()
     async with h.maker() as s:
         first = await s.scalar(select(Order))
-        assert first.address == "Медитеранска 5, Будва, подъезд 2"
+        assert first.address == "Медитеранска 5, Будва" and first.address_note == "подъезд 2"
 
     # Дозаказ: карточка показывает «в заказе 2», «Итого» — всё вместе.
     await h.send(CLIENT, "🍽 Меню")
@@ -505,7 +512,8 @@ async def test_reorder_adds_to_order(harness, monkeypatch):
     await h.click(CLIENT, CheckoutCb(action="skip"))
     assert "Добавлено к заказу" in h.fake.texts()[-1]
     await h.time_passes()
-    assert any("Изменение заказа" in t and "+ Суп × 1" in t and "30 €" in t for t in h.fake.texts())
+    # Добавка — тоже изменение: сводкой «было → стало» через 10 минут.
+    assert any("Изменение заказа" in t and "Суп 2 → 3" in t and "30 €" in t for t in h.fake.texts())
 
     # «Мои заказы» — одна карточка с итогом; отмена — целиком.
     await h.send(CLIENT, "🧾 Мои заказы")
@@ -558,6 +566,8 @@ async def test_gift_order(harness):
     await h.send(CLIENT, "Будва, Морская 1")
     assert "Поставьте точку на карте" in h.fake.texts()[-1]
     await h.click(CLIENT, CheckoutCb(action="skip_point"))
+    assert "Как найти" in h.fake.texts()[-1]  # «Как найти» — и при адресе текстом
+    await h.send(CLIENT, "синие ворота")
     await h.click(CLIENT, CheckoutCb(action="skip"))
 
     # Подарок Маше: «Итого» предлагает выбор — к своему или другому получателю.
@@ -570,6 +580,7 @@ async def test_gift_order(harness):
     await h.send(CLIENT, "+382 67 111 222")
     await h.send(CLIENT, "Котор, Доброта 5")
     await h.location(CLIENT, 42.45, 18.76)  # точка после текстового адреса
+    await h.click(CLIENT, CheckoutCb(action="skip_note"))
     assert "Кто платит" in h.fake.texts()[-1]
     await h.click(CLIENT, CheckoutCb(action="payer_rec"))
     await h.click(CLIENT, CheckoutCb(action="skip"))
@@ -781,6 +792,7 @@ async def test_stock_gift_goes_with_lavka(harness):
     await h.send(CLIENT, "+382 67 111 222")
     await h.send(CLIENT, "Котор 5")
     await h.click(CLIENT, CheckoutCb(action="skip_point"))
+    await h.click(CLIENT, CheckoutCb(action="skip_note"))
     await h.click(CLIENT, CheckoutCb(action="payer_me"))
     await h.click(CLIENT, CheckoutCb(action="skip"))
     assert "Приедет вместе с доставкой лавки" in h.fake.texts()[-1]
@@ -1032,3 +1044,96 @@ async def test_cancelled_portions_and_chef_keyboard(harness):
     await h.click(OWNER, AdminsCb(action="notify_orders"))
     await h.send(OWNER, "/admin")
     assert any("о новых заказах никому не приходят" in t for t in h.fake.texts()[-3:])
+
+
+async def test_package_29_11(harness):
+    """
+    Пакет 29.11: при правке поля бот показывает текущее значение с «📋 Скопировать»;
+    после закрытия приёма — пост «ушла в работу» в группу; выход из «вне лавки»;
+    «Как найти» — отдельная колонка в листе «Доставка».
+    """
+    import io
+
+    from openpyxl import load_workbook
+
+    from culinary_bot.bot.callbacks import FieldCb, StockCb
+    from culinary_bot.services import cart as cart_service
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import customers as customer_service
+    from culinary_bot.services import export as export_service
+    from culinary_bot.services import issues as issue_service
+    from culinary_bot.services import orders as order_service
+
+    h = harness
+    await h.send(OWNER, "/connect", chat_id=GROUP)
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Борщ с пампушками", price_cents=1050)
+        jam = await catalog_service.create_dish(s, name="Варенье", price_cents=500)
+        lavka = await issue_service.create_draft(s, "Лавка")
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.open_issue(s, lavka)
+        stock = await issue_service.get_stock_issue(s)
+        jam_item = await issue_service.add_stock_dish(s, stock, jam, 3)
+        eva = await customer_service.get_or_create(s, CLIENT, "eva")
+        customer_service.save_contact(
+            eva, name="Ева", phone="555123456", delivery_type="delivery", address="Будва 1", address_note="синие ворота"
+        )
+        eva.privacy_accepted = True
+        await cart_service.change_quantity(s, eva, lavka.items[0], +1)
+        await order_service.place_order(s, eva, lavka, comment=None)
+        await s.commit()
+        soup_id, lavka_id, jam_id = soup.id, lavka.id, jam_item.id
+
+    # Правка названия: текущее значение показано, кнопка копирует его.
+    await h.click(OWNER, FieldCb(entity="dish", obj_id=soup_id, field="name"))
+    call = h.fake.calls[-2]
+    assert "Сейчас: <code>Борщ с пампушками</code>" in call.text
+    assert call.reply_markup.inline_keyboard[0][0].copy_text.text == "Борщ с пампушками"
+    await h.send(OWNER, "/cancel")
+    await h.click(OWNER, FieldCb(entity="dish", obj_id=soup_id, field="price_cents"))
+    assert "Сейчас: <code>10.5</code>" in h.fake.calls[-2].text
+    await h.send(OWNER, "/cancel")
+
+    # Закрытие приёма → предложение поста «ушла в работу» → пост в группе.
+    await h.click(OWNER, IssueCb(action="close_yes", issue_id=lavka_id))
+    assert "ушла в работу" in h.fake.texts()[-1]
+    await h.click(OWNER, IssueCb(action="work_post", issue_id=lavka_id))
+    await h.send(OWNER, "Приём закрыт, начинаю готовить! <3")
+    post = [c for c in h.fake.calls if getattr(c, "chat_id", None) == GROUP and "начинаю готовить" in (getattr(c, "text", "") or "")]
+    assert post and "&lt;3" in post[-1].text
+
+    # «Вне лавки»: «Не сейчас» убирает кнопки, «✖ Закрыть» — напоминает про бронь.
+    await h.click(CLIENT, StockCb(action="dismiss"))
+    await h.click(CLIENT, StockCb(action="open"))
+    labels = [b.text for row in h.fake.calls[-2].reply_markup.inline_keyboard for b in row]
+    assert "✖ Закрыть" in labels
+    await h.click(CLIENT, StockCb(action="plus", item_id=jam_id))
+    await h.click(CLIENT, StockCb(action="close"))
+    assert any("Корзина сохранится" in t for t in h.fake.texts()[-3:])
+
+    # «Как найти» — своя колонка в листе «Доставка».
+    async with h.maker() as s:
+        issue = await issue_service.get_issue(s, lavka_id)
+        data = export_service.build_issue_workbook(issue, await order_service.issue_orders(s, issue, include_cancelled=False))
+    ws = load_workbook(io.BytesIO(data))["Доставка"]
+    headers = [c.value for c in ws[1]]
+    assert headers[6] == "Как найти" and ws.cell(row=2, column=7).value == "синие ворота"
+
+
+async def test_help_developer_contact(harness, monkeypatch):
+    """«🛠 Помощь с ботом»: /help и кнопка в «👤 Мои данные» ведут к разработчику из .env."""
+    from culinary_bot.config import settings
+
+    h = harness
+    await h.send(CLIENT, "/help")
+    assert h.fake.calls[-1].reply_markup is None  # контакт не задан — кнопки нет
+    await h.send(CLIENT, "👤 Мои данные")
+    labels = [b.text for row in h.fake.calls[-1].reply_markup.inline_keyboard for b in row]
+    assert "🛠 Помощь с ботом" not in labels
+
+    monkeypatch.setattr(settings, "developer_contact", "@evg_dev")
+    await h.send(CLIENT, "/help")
+    assert h.fake.calls[-1].reply_markup.inline_keyboard[0][0].url == "https://t.me/evg_dev"
+    await h.send(CLIENT, "👤 Мои данные")
+    labels = [b.text for row in h.fake.calls[-1].reply_markup.inline_keyboard for b in row]
+    assert "🛠 Помощь с ботом" in labels

@@ -32,6 +32,21 @@ async def my_data(message: Message, state: FSMContext, session: AsyncSession, cu
     await send_my_data(message, session, customer)
 
 
+@router.message(Command("help"))
+async def cmd_help(message: Message, state: FSMContext) -> None:
+    """/help — помощь с ботом и контакт разработчика (решение от 29.11)."""
+    await state.clear()
+    kb = keyboards.help_button()
+    text = texts.HELP_TEXT if kb else "🛠 Если что-то не работает — нажмите «✉️ Написать шефу» внизу."
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(ProfileCb.filter(F.action == "help"))
+async def cb_help(callback: CallbackQuery) -> None:
+    await callback.message.answer(texts.HELP_TEXT, reply_markup=keyboards.help_button())
+    await callback.answer()
+
+
 @router.callback_query(ProfileCb.filter(F.action == "edit"))
 async def cb_edit(callback: CallbackQuery, state: FSMContext, customer: Customer) -> None:
     """Изменить свои данные — тот же ввод, что при заказе, но без оформления заказа."""
