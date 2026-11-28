@@ -13,6 +13,7 @@ from culinary_bot import texts
 from culinary_bot.bot import keyboards
 from culinary_bot.bot.callbacks import ProfileCb
 from culinary_bot.bot.handlers import client_checkout
+from culinary_bot.bot.ui import replace_message
 from culinary_bot.db.models import Customer
 from culinary_bot.services import ServiceError
 from culinary_bot.services import recipients as recipient_service
@@ -25,6 +26,34 @@ async def send_my_data(message: Message, session: AsyncSession, customer: Custom
     await message.answer(texts.my_data_text(customer, recipients), reply_markup=keyboards.my_data(recipients))
 
 
+@router.message(F.text == texts.BTN_SETTINGS)
+async def btn_settings(message: Message, state: FSMContext) -> None:
+    """«⚙️ Настройки»: мои данные, помощь с ботом, удалить данные."""
+    await state.clear()
+    await message.answer(texts.SETTINGS_TEXT, reply_markup=keyboards.client_settings())
+
+
+@router.callback_query(ProfileCb.filter(F.action == "settings"))
+async def cb_settings(callback: CallbackQuery) -> None:
+    await replace_message(callback, texts.SETTINGS_TEXT, keyboards.client_settings())
+    await callback.answer()
+
+
+@router.callback_query(ProfileCb.filter(F.action == "data"))
+async def cb_data(callback: CallbackQuery, session: AsyncSession, customer: Customer) -> None:
+    await send_my_data(callback.message, session, customer)
+    await callback.answer()
+
+
+@router.callback_query(ProfileCb.filter(F.action == "delete"))
+async def cb_delete(callback: CallbackQuery) -> None:
+    """То же, что /delete_me: сначала подтверждение."""
+    await callback.message.answer(texts.DELETE_ME_CONFIRM, reply_markup=keyboards.delete_me())
+    await callback.answer()
+
+
+# Старая кнопка «👤 Мои данные» могла остаться внизу у тех, кому Telegram ещё
+# не обновил клавиатуру, — пусть работает.
 @router.message(F.text == texts.BTN_MY_DATA)
 @router.message(Command("me"))
 async def my_data(message: Message, state: FSMContext, session: AsyncSession, customer: Customer) -> None:

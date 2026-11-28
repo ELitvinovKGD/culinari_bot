@@ -113,7 +113,7 @@ def client_menu(for_admin: bool = False) -> ReplyKeyboardMarkup:
     """Клавиатура покупателя. for_admin — админ смотрит «как клиент»: внизу «👨‍🍳 Режим шефа»."""
     rows = [
         [KeyboardButton(text=texts.BTN_MENU), KeyboardButton(text=texts.BTN_STOCK)],
-        [KeyboardButton(text=texts.BTN_MY_ORDERS), KeyboardButton(text=texts.BTN_MY_DATA)],
+        [KeyboardButton(text=texts.BTN_MY_ORDERS), KeyboardButton(text=texts.BTN_SETTINGS)],
         [KeyboardButton(text=texts.BTN_WRITE_CHEF)],
     ]
     if for_admin:
@@ -319,14 +319,29 @@ def help_button() -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✉️ Написать разработчику", url=url)]])
 
 
+def client_settings() -> InlineKeyboardMarkup:
+    """
+    «⚙️ Настройки» клиента (решение от 29.11): мои данные, помощь с ботом,
+    удалить данные. «Помощь» — только если задан контакт разработчика.
+    """
+    kb = InlineKeyboardBuilder()
+    kb.button(text="👤 Мои данные", callback_data=ProfileCb(action="data"))
+    if developer_url():
+        kb.button(text="🛠 Помощь с ботом", callback_data=ProfileCb(action="help"))
+    # Удаление данных было только командой /delete_me — кнопку найти проще,
+    # и клиент видит, что может удалить свои данные (это про доверие).
+    kb.button(text="🗑 Удалить мои данные", callback_data=ProfileCb(action="delete"))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
 def my_data(recipients: list[Recipient]) -> InlineKeyboardMarkup:
-    """Кнопки экрана «👤 Мои данные» (внизу — «🛠 Помощь с ботом», если задан контакт разработчика)."""
+    """Кнопки экрана «👤 Мои данные»."""
     kb = InlineKeyboardBuilder()
     kb.button(text="✏️ Изменить мои данные", callback_data=ProfileCb(action="edit"))
     for r in recipients:
         kb.button(text=f"🗑 {r.short()}", callback_data=ProfileCb(action="del_rec", rid=r.id))
-    if developer_url():
-        kb.button(text="🛠 Помощь с ботом", callback_data=ProfileCb(action="help"))
+    kb.button(text="← Настройки", callback_data=ProfileCb(action="settings"))
     kb.adjust(1)
     return kb.as_markup()
 

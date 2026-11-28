@@ -1121,19 +1121,34 @@ async def test_package_29_11(harness):
 
 
 async def test_help_developer_contact(harness, monkeypatch):
-    """«🛠 Помощь с ботом»: /help и кнопка в «👤 Мои данные» ведут к разработчику из .env."""
+    """
+    «⚙️ Настройки» клиента: мои данные, «🛠 Помощь с ботом» (только если задан
+    контакт разработчика в .env) и «🗑 Удалить мои данные»; /help — то же сообщение.
+    """
+    from culinary_bot.bot.callbacks import ProfileCb
     from culinary_bot.config import settings
 
     h = harness
+
+    def labels():
+        return [b.text for row in h.fake.calls[-1].reply_markup.inline_keyboard for b in row]
+
+    await h.send(CLIENT, "/start")
+    keyboard = [b.text for row in h.fake.calls[-1].reply_markup.keyboard for b in row]
+    assert "⚙️ Настройки" in keyboard and "👤 Мои данные" not in keyboard
     await h.send(CLIENT, "/help")
     assert h.fake.calls[-1].reply_markup is None  # контакт не задан — кнопки нет
-    await h.send(CLIENT, "👤 Мои данные")
-    labels = [b.text for row in h.fake.calls[-1].reply_markup.inline_keyboard for b in row]
-    assert "🛠 Помощь с ботом" not in labels
+    await h.send(CLIENT, "⚙️ Настройки")
+    assert "🛠 Помощь с ботом" not in labels() and "🗑 Удалить мои данные" in labels()
 
     monkeypatch.setattr(settings, "developer_contact", "@evg_dev")
-    await h.send(CLIENT, "/help")
-    assert h.fake.calls[-1].reply_markup.inline_keyboard[0][0].url == "https://t.me/evg_dev"
-    await h.send(CLIENT, "👤 Мои данные")
-    labels = [b.text for row in h.fake.calls[-1].reply_markup.inline_keyboard for b in row]
-    assert "🛠 Помощь с ботом" in labels
+    await h.send(CLIENT, "⚙️ Настройки")
+    assert labels() == ["👤 Мои данные", "🛠 Помощь с ботом", "🗑 Удалить мои данные"]
+    await h.click(CLIENT, ProfileCb(action="help"))
+    assert h.fake.calls[-2].reply_markup.inline_keyboard[0][0].url == "https://t.me/evg_dev"
+    await h.click(CLIENT, ProfileCb(action="data"))
+    assert "Мои данные" in h.fake.texts()[-1]
+    await h.click(CLIENT, ProfileCb(action="delete"))
+    assert any("удал" in t.lower() for t in h.fake.texts()[-2:])
+    await h.send(CLIENT, "👤 Мои данные")  # старая кнопка ещё работает
+    assert "Мои данные" in h.fake.texts()[-1]
