@@ -474,7 +474,9 @@ def order_editor_text(issue: Issue, total_cents: int, fixed: list[str]) -> str:
         text += "\n\nНе меняется здесь:\n" + "\n".join(fixed)
     return (
         text + f"\n\nИтого: <b>{format_price(total_cents)}</b>\n"
-        "Шеф получит изменения одним сообщением через 10 минут после последней правки."
+        # Число — из настроек (ORDER_CHANGE_NOTIFY_MINUTES), а не вписано: поменяли
+        # в .env — текст сам скажет правду.
+        f"Шеф получит изменения одним сообщением через {settings.order_change_notify_minutes} мин после последней правки."
     )
 
 

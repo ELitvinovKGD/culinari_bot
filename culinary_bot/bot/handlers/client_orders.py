@@ -13,6 +13,7 @@ from culinary_bot.bot import keyboards, publisher
 from culinary_bot.bot.callbacks import MyOrderCb, OrderEditCb
 from culinary_bot.bot.handlers import client_menu
 from culinary_bot.bot.ui import replace_message
+from culinary_bot.config import settings
 from culinary_bot.db.models import Customer, IssueItem, IssueKind, IssueStatus, Order, OrderStatus
 from culinary_bot.services import ServiceError
 from culinary_bot.services import orders as order_service
@@ -166,7 +167,7 @@ async def cb_editor(
         await replace_message(
             callback,
             texts.issue_order_card(order.issue, summary, texts.ORDER_STATUS_LABEL[OrderStatus.ACCEPTED])
-            + "\n\n✅ Сохранено. Шеф увидит изменения через 10 минут.",
+            + f"\n\n✅ Сохранено. Шеф увидит изменения через {settings.order_change_notify_minutes} мин.",
             await order_keyboard(session, parts[-1]),
         )
     else:
