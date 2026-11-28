@@ -59,7 +59,13 @@ async def cmd_start(
         await notify_admins(bot, session, f"👥 Новый администратор: {texts.esc(admin.name)}")
         return
 
-    await message.answer(texts.WELCOME, reply_markup=keyboards.main_menu(is_admin))
+    if payload in ("menu", "stock"):
+        # «Заказать» под постом: админ здесь — покупатель, даём клиентские кнопки
+        # (с «👨‍🍳 Режим шефа», чтобы вернуться).
+        kb = keyboards.client_menu(for_admin=True) if is_admin else keyboards.client_menu()
+    else:
+        kb = keyboards.main_menu(is_admin)
+    await message.answer(texts.WELCOME, reply_markup=kb)
     if payload == "menu":
         await client_menu.show_menu(message, session, customer)
     elif payload == "stock":

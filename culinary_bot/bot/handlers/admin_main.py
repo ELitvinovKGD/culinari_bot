@@ -45,6 +45,36 @@ async def admin_home(message: Message, state: FSMContext, session: AsyncSession)
         )
 
 
+@router.message(F.text == texts.BTN_CLIENT_MODE)
+async def btn_client_mode(message: Message, state: FSMContext) -> None:
+    """Показать бота глазами покупателя: клиентские кнопки + «👨‍🍳 Режим шефа»."""
+    await state.clear()
+    await message.answer(
+        "👀 Режим покупателя — так бота видят клиенты. Можно делать тестовые заказы.\n"
+        "Вернуться — «👨‍🍳 Режим шефа» внизу или /start.",
+        reply_markup=keyboards.client_menu(for_admin=True),
+    )
+
+
+@router.message(F.text == texts.BTN_CHEF_MODE)
+async def btn_chef_mode(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("👨‍🍳 Режим шефа.", reply_markup=keyboards.chef_menu())
+
+
+@router.message(F.text.in_({texts.BTN_ISSUES, texts.BTN_STOCK_ADMIN, texts.BTN_CATALOG}))
+async def btn_chef_section(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    """Нижние кнопки шефа — те же разделы, что в «⚙️ Админке», только сразу."""
+    await state.clear()
+    if message.text == texts.BTN_ISSUES:
+        issues = await issue_service.list_active_issues(session)
+        await message.answer("<b>Выпуски</b>", reply_markup=keyboards.issues_list(issues, archive=False))
+    elif message.text == texts.BTN_STOCK_ADMIN:
+        await admin_stock.send_stock(message, session)
+    else:
+        await admin_picker.send_picker(message, session, "cat")
+
+
 async def settings_text(session: AsyncSession) -> str:
     """Текст экрана настроек с текущими значениями."""
     group = await settings_service.get_group_chat_id(session)

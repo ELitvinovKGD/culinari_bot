@@ -150,10 +150,13 @@ async def cb_cancel_yes(
         if part.confirmed_at is None:
             continue  # отменён в окне правки: шеф и группа о нём ещё не знали
         await publisher.delete_order_post(bot, session, part)
+        # Кнопка «Предложить как дополнительные блюда» — только при закрытой
+        # лавке: пока приём открыт, порции не ограничены, предлагать нечего.
+        closed = part.issue.kind == IssueKind.LAVKA and part.issue.status == IssueStatus.CLOSED
         await publisher.notify_admins(
             bot,
             session,
             texts.cancel_notification(part, "customer"),
-            keyboards.cancel_notification(part.id, part.issue_id),
+            keyboards.cancel_notification(part.id, part.issue_id) if closed else None,
             cancels=True,
         )

@@ -71,6 +71,15 @@ BTN_ADMIN = "⚙️ Админка"
 BTN_WRITE_CHEF = "✉️ Написать шефу"
 BTN_MY_DATA = "👤 Мои данные"
 BTN_STOCK = "🧺 Вне лавки"
+
+# Кнопки режима шефа (нижняя клавиатура админа, решение от 28.11).
+# Тексты не совпадают с клиентскими: по тексту бот понимает, какую кнопку нажали,
+# и «🧺 Вне лавки» покупателя не должна открывать экран шефа.
+BTN_ISSUES = "📦 Выпуски"
+BTN_STOCK_ADMIN = "🧺 Блюда вне лавки"
+BTN_CATALOG = "🍲 Каталог"
+BTN_CLIENT_MODE = "👀 Режим покупателя"
+BTN_CHEF_MODE = "👨‍🍳 Режим шефа"
 STOCK_EMPTY = "У шефа всё разобрали. Загляните позже 🙂"
 NO_CHEF_CONTACT = "Шеф пока не указал контакт. Напишите ему в группе."
 
@@ -530,6 +539,12 @@ def extras_post(items: list[IssueItem]) -> str:
         f"• {esc(item.name)} — {format_price(item.price_cents)} · осталось {item.stock_left}" for item in items
     )
     return f"🍽 <b>Есть возможность заказать дополнительные блюда:</b>\n\n{body}"
+
+
+def freed_portions(lines: list[tuple[str, int]]) -> str:
+    """Шефу после отмены заказа при закрытой лавке: какие порции освободились."""
+    body = ", ".join(f"{esc(name)} — {qty}" for name, qty in lines)
+    return f"🍱 Освободились порции: {body}.\nМожно предложить их клиентам как дополнительные блюда."
 
 
 def extras_finish_question(items: list[IssueItem]) -> str:

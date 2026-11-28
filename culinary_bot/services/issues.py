@@ -162,7 +162,40 @@ async def add_extras(session: AsyncSession, lavka: Issue, quantities: dict[int, 
         result.append(item)
     if not result:
         raise ServiceError("Выберите хотя бы одну порцию.")
+    # Запоминаем предложенное. Новый словарь, а не правка старого: SQLAlchemy
+    # замечает изменение JSON-колонки только при присваивании нового значения.
+    offered = dict(lavka.extras_offered or {})
+    for lavka_item_id, qty in quantities.items():
+        if qty > 0:
+            offered[str(lavka_item_id)] = offered.get(str(lavka_item_id), 0) + qty
+    lavka.extras_offered = offered
     await session.flush()
+    return result
+
+
+async def cancelled_portions(session: AsyncSession, lavka: Issue) -> dict[int, int]:
+    """
+    Порции из отменённых заказов лавки, которые ещё НЕ предложены как
+    дополнительные блюда: {id позиции лавки: количество}.
+
+    Считаются отмены и до закрытия приёма: шеф мог начать готовить заранее
+    (замечание Евгения на доске, 28.11). Позиции вне лавки, прицепленные
+    к заказу, и «позиции от шефа» не считаются — их нет в лавке.
+    """
+    lavka_ids = {item.id for item in lavka.items}
+    rows = await session.execute(
+        select(OrderItem.issue_item_id, func.sum(OrderItem.quantity))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(Order.issue_id == lavka.id, Order.status == OrderStatus.CANCELLED, OrderItem.is_extra.is_(False))
+        .group_by(OrderItem.issue_item_id)
+    )
+    offered = lavka.extras_offered or {}
+    result = {}
+    for item_id, qty in rows:
+        if item_id in lavka_ids:
+            left = int(qty) - offered.get(str(item_id), 0)
+            if left > 0:
+                result[item_id] = left
     return result
 
 

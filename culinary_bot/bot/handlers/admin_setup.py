@@ -27,6 +27,7 @@ from culinary_bot.bot import keyboards
 from culinary_bot.bot.callbacks import AdmCb, DishCb, FieldCb, SetupCb
 from culinary_bot.db.models import Dish, Issue
 from culinary_bot.services import ServiceError
+from culinary_bot.services import admins as admin_service
 from culinary_bot.services import issues as issue_service
 from culinary_bot.services import orders as order_service
 from culinary_bot.services import settings as settings_service
@@ -111,6 +112,18 @@ async def home_view(session: AsyncSession) -> tuple[str, InlineKeyboardMarkup]:
         if pending
         else []
     )
+    # Никто не получает уведомлений — заказы и отмены пройдут незамеченными
+    # (решение от 28.11). Показываем всегда, даже когда лавка настроена.
+    silent = []
+    if not await admin_service.admins_to_notify(session, orders=True):
+        silent.append("о новых заказах")
+    if not await admin_service.admins_to_notify(session, cancels=True):
+        silent.append("об отменах")
+    if silent:
+        stock_line += f"\n\n⚠️ Уведомления {' и '.join(silent)} никому не приходят — включите хотя бы у одного админа."
+        stock_rows = stock_rows + [
+            [InlineKeyboardButton(text="🔔 Мои уведомления", callback_data=AdmCb(section="notify").pack())]
+        ]
     if all(item.done for item in items):
         text = f"<b>Админка</b> · Лавка настроена ✅{stock_line}\nЧто будем делать?"
         return text, InlineKeyboardMarkup(inline_keyboard=stock_rows + menu.inline_keyboard)

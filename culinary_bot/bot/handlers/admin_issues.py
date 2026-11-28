@@ -770,19 +770,23 @@ async def cb_leftovers(callback: CallbackQuery, callback_data: IssueCb, state: F
         # Пока приём открыт, клиент закажет прямо из лавки — дополнительные не нужны.
         await callback.answer("Дополнительные блюда — после закрытия приёма.", show_alert=True)
         return
-    qty: dict[str, int] = {}
-    if callback_data.action == "leftovers_from":
-        order = await order_service.get_order(session, callback_data.order_id)
-        for item in order.items:
-            if item.issue_item_id is not None:
-                # Ключи — строки: данные FSM хранятся как JSON, а у JSON-словаря ключи всегда строки.
-                qty[str(item.issue_item_id)] = qty.get(str(item.issue_item_id), 0) + item.quantity
+    # Подставляем порции из ВСЕХ отменённых заказов лавки, которые ещё не
+    # предлагали (решение от 28.11) — и для кнопки из уведомления об отмене,
+    # и для «➕ Дополнительные блюда» на экране выпуска.
+    # Ключи — строки: данные FSM хранятся как JSON, а у JSON-словаря ключи всегда строки.
+    qty = {str(k): v for k, v in (await issue_service.cancelled_portions(session, issue)).items()}
     await state.set_state(Leftovers.choosing)
     await state.update_data(issue_id=issue.id, qty=qty)
-    await callback.message.answer(
+    text = (
         "<b>➕ Дополнительные блюда</b>\nСколько порций можно предложить? Бот выставит их "
-        "во «вне лавки» и опубликует пост — клиенты закажут сами, писать вам не нужно.",
-        reply_markup=keyboards.leftovers(issue.items, {int(k): v for k, v in qty.items()}),
+        "во «вне лавки» и опубликует пост — клиенты закажут сами, писать вам не нужно."
+    )
+    if qty:
+        names = {item.id: item.name for item in issue.items}
+        body = ", ".join(f"{texts.esc(names[int(k)])} — {v}" for k, v in qty.items())
+        text += f"\n\nПодставил из отменённых заказов: {body}. Поправьте, если что-то уже ушло."
+    await callback.message.answer(
+        text, reply_markup=keyboards.leftovers(issue.items, {int(k): v for k, v in qty.items()})
     )
     await callback.answer()
 

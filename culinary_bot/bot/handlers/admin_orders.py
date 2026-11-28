@@ -12,7 +12,7 @@ from culinary_bot import texts
 from culinary_bot.bot import keyboards, publisher
 from culinary_bot.bot.callbacks import AOrderCb
 from culinary_bot.bot.ui import replace_message
-from culinary_bot.db.models import Order
+from culinary_bot.db.models import IssueKind, IssueStatus, Order
 from culinary_bot.services import ServiceError
 from culinary_bot.services import orders as order_service
 from culinary_bot.services.money import parse_price
@@ -59,6 +59,15 @@ async def cb_order(callback: CallbackQuery, callback_data: AOrderCb, state: FSMC
             await replace_message(callback, texts.order_for_admin(order), reply_markup=keyboards.admin_order(order))
             await publisher.send_safe(bot, order.customer.tg_id, texts.cancelled_by_admin(order))
             await publisher.delete_order_post(bot, session, order)
+            # Лавка закрыта — шеф уже готовит, отменённые порции стали лишними
+            # (решение от 28.11). Пока приём открыт, порции не ограничены.
+            issue = order.issue
+            if issue.kind == IssueKind.LAVKA and issue.status == IssueStatus.CLOSED:
+                lines = [(i.name, i.quantity) for i in order.items if i.issue_item_id is not None and not i.is_extra]
+                if lines:
+                    await callback.message.answer(
+                        texts.freed_portions(lines), reply_markup=keyboards.cancel_notification(order.id, issue.id)
+                    )
 
         elif action == "extra":
             await state.set_state(ExtraItem.name)

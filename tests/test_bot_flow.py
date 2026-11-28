@@ -957,3 +957,78 @@ async def test_extra_dishes(harness):
     async with h.maker() as s:
         extra = await s.get(IssueItem, extra_id)
         assert not extra.is_active and extra.stock_left == 0
+
+
+async def test_cancelled_portions_and_chef_keyboard(harness):
+    """
+    Решения от 28.11: порции из отменённых заказов (и до закрытия приёма)
+    подставляются в «➕ Дополнительные блюда» один раз; отмена шефом при
+    закрытой лавке — «Освободились порции»; кнопка в уведомлении об отмене
+    клиентом — только при закрытой лавке; режимы клавиатуры; чек-лист уведомлений.
+    """
+    from culinary_bot.bot.callbacks import AdminsCb, AOrderCb, LeftCb, MyOrderCb
+    from culinary_bot.services import cart as cart_service
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import customers as customer_service
+    from culinary_bot.services import issues as issue_service
+    from culinary_bot.services import orders as order_service
+
+    h = harness
+    await h.send(OWNER, "/connect", chat_id=GROUP)
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Суп", price_cents=1000)
+        lavka = await issue_service.create_draft(s, "Лавка")
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.open_issue(s, lavka)
+        ids = []
+        for tg, name, qty in ((CLIENT, "Ева", 2), (3, "Иван", 1)):
+            c = await customer_service.get_or_create(s, tg, None)
+            customer_service.save_contact(c, name=name, phone="555123456", delivery_type="pickup", address=None)
+            for _ in range(qty):
+                await cart_service.change_quantity(s, c, lavka.items[0], +1)
+            ids.append((await order_service.place_order(s, c, lavka, comment=None)).id)
+        await s.commit()
+        lavka_id = lavka.id
+    await h.time_passes()  # заказы подтверждены — шеф о них знает
+
+    # Ева отменила, пока приём открыт: шефу — уведомление БЕЗ кнопки.
+    await h.click(CLIENT, MyOrderCb(action="cancel_yes", order_id=ids[0]))
+    note = [c for c in h.fake.calls if "отменён клиентом" in (getattr(c, "text", "") or "")][-1]
+    assert note.reply_markup is None
+
+    # Лавка закрыта, шеф отменяет заказ Ивана — «Освободились порции: Суп — 1».
+    async with h.maker() as s:
+        await issue_service.close_issue(s, await issue_service.get_issue(s, lavka_id))
+        await s.commit()
+    await h.click(OWNER, AOrderCb(action="cancel_yes", order_id=ids[1]))
+    assert any("Освободились порции: Суп — 1" in t for t in h.fake.texts())
+
+    # «➕ Дополнительные блюда» подставляет обе отмены (2 + 1), после публикации — больше нет.
+    await h.click(OWNER, IssueCb(action="leftovers", issue_id=lavka_id))
+    assert "Подставил из отменённых заказов: Суп — 3" in h.fake.texts()[-1]
+    await h.click(OWNER, LeftCb(action="publish"))
+    await h.click(OWNER, IssueCb(action="leftovers", issue_id=lavka_id))
+    assert "Подставил" not in h.fake.texts()[-1]
+    await h.click(OWNER, LeftCb(action="cancel"))
+
+    # Режимы клавиатуры.
+    def reply_buttons():
+        call = [c for c in h.fake.calls if hasattr(getattr(c, "reply_markup", None), "keyboard")][-1]
+        return [b.text for row in call.reply_markup.keyboard for b in row]
+
+    await h.send(OWNER, "/start")
+    assert "👀 Режим покупателя" in reply_buttons() and "🍽 Меню лавки" not in reply_buttons()
+    await h.send(OWNER, "👀 Режим покупателя")
+    assert "🍽 Меню лавки" in reply_buttons() and "👨‍🍳 Режим шефа" in reply_buttons()
+    await h.send(OWNER, "👨‍🍳 Режим шефа")
+    await h.send(OWNER, "📦 Выпуски")
+    assert "Выпуски" in h.fake.texts()[-1]
+    await h.send(OWNER, "/start menu")  # «Заказать» под постом — админ как покупатель
+    assert "👨‍🍳 Режим шефа" in reply_buttons()
+    await h.send(CLIENT, "/start")
+    assert "🍽 Меню лавки" in reply_buttons() and "👨‍🍳 Режим шефа" not in reply_buttons()
+
+    # Чек-лист: выключил себе уведомления — админка предупреждает.
+    await h.click(OWNER, AdminsCb(action="notify_orders"))
+    await h.send(OWNER, "/admin")
+    assert any("о новых заказах никому не приходят" in t for t in h.fake.texts()[-3:])

@@ -67,15 +67,36 @@ def nav_row(page: int, pages: int, make_cb) -> list[InlineKeyboardButton]:
 
 
 def main_menu(is_admin: bool) -> ReplyKeyboardMarkup:
-    """Нижняя клавиатура: «Меню», «Мои заказы» и для админов — «Админка»."""
+    """
+    Нижняя клавиатура после /start: у клиента — клиентская, у админа — режим шефа.
+
+    Почему режимы (решение от 28.11): шефу мешали кнопки покупателя. Режим
+    нигде не хранится — клавиатура остаётся в Telegram у человека, пока бот
+    не пришлёт другую; /start всегда возвращает режим шефа.
+    """
+    return chef_menu() if is_admin else client_menu()
+
+
+def client_menu(for_admin: bool = False) -> ReplyKeyboardMarkup:
+    """Клавиатура покупателя. for_admin — админ смотрит «как клиент»: внизу «👨‍🍳 Режим шефа»."""
     rows = [
         [KeyboardButton(text=texts.BTN_MENU), KeyboardButton(text=texts.BTN_STOCK)],
         [KeyboardButton(text=texts.BTN_MY_ORDERS), KeyboardButton(text=texts.BTN_MY_DATA)],
         [KeyboardButton(text=texts.BTN_WRITE_CHEF)],
     ]
-    if is_admin:
-        rows.append([KeyboardButton(text=texts.BTN_ADMIN)])
+    if for_admin:
+        rows.append([KeyboardButton(text=texts.BTN_CHEF_MODE)])
     # resize_keyboard — кнопки компактные, а не на пол-экрана.
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def chef_menu() -> ReplyKeyboardMarkup:
+    """Клавиатура шефа: частые разделы админки одной кнопкой."""
+    rows = [
+        [KeyboardButton(text=texts.BTN_ISSUES), KeyboardButton(text=texts.BTN_STOCK_ADMIN)],
+        [KeyboardButton(text=texts.BTN_CATALOG), KeyboardButton(text=texts.BTN_ADMIN)],
+        [KeyboardButton(text=texts.BTN_CLIENT_MODE)],
+    ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 

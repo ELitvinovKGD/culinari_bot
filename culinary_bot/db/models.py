@@ -287,6 +287,11 @@ class Issue(Base):
     # False — обычное сообщение (меняется edit_text).
     group_text_is_caption: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # «➕ Дополнительные блюда»: сколько порций каждой позиции уже предложено
+    # (JSON: {"id позиции": количество}). Нужно, чтобы при следующем открытии
+    # подставлять только НОВЫЕ отменённые порции, а не те же самые ещё раз.
+    extras_offered: Mapped[dict | None] = mapped_column(JSON)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
