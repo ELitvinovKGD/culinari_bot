@@ -22,7 +22,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault
 
 from culinary_bot.bot.handlers import build_router
 from culinary_bot.bot.jobs import run_confirmations
@@ -67,6 +67,9 @@ async def main() -> None:
     dp.include_router(build_router())
 
     # Меню команд в Telegram (кнопка «/» рядом с полем ввода).
+    # scope — где показывать меню. Только в личке с ботом: в группе эти команды
+    # ничего не делают (там бот отвечает лишь на /connect от админа), и участник,
+    # нажавший /menu, решил бы, что бот сломался (замечание от 28.11).
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Начать"),
@@ -74,8 +77,12 @@ async def main() -> None:
             BotCommand(command="orders", description="Мои заказы"),
             BotCommand(command="chef", description="Написать шефу"),
             BotCommand(command="delete_me", description="Удалить мои данные"),
-        ]
+        ],
+        scope=BotCommandScopeAllPrivateChats(),
     )
+    # Раньше список записывался «для всех чатов» (scope по умолчанию) — стираем
+    # его, иначе в группах так и осталось бы старое меню.
+    await bot.delete_my_commands(scope=BotCommandScopeDefault())
 
     # Фоновая задача: подтверждать заказы после окна правки (см. bot/jobs.py).
     # create_task запускает её «параллельно» с приёмом сообщений.
