@@ -7,6 +7,12 @@ ID администратора), берутся из переменных ок�
 а секреты никогда не попадают в Git.
 
 Этот модуль импортируют почти все остальные: `from culinary_bot.config import settings`.
+
+Значений по умолчанию здесь НЕТ (решение от 29.11): каждая настройка задаётся
+в .env и только там. Так у значения один источник — не бывает, что в .env
+одно, в коде другое, а работает непонятно что. Забыли строку в .env — бот
+не запустится и назовёт её (например «stock_hold_minutes: Field required»).
+Шаблон со всеми строками и разумными значениями — .env.example.
 """
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,30 +41,31 @@ class Settings(BaseSettings):
 
     # Адрес базы данных в формате SQLAlchemy.
     # "postgresql+asyncpg" означает: база PostgreSQL, драйвер asyncpg.
-    database_url: str = "postgresql+asyncpg://culinary:culinary@localhost:5432/culinary"
+    # В Docker её собирает docker-compose.yml из POSTGRES_PASSWORD, в .env не пишем.
+    database_url: str
 
     # Подробность журнала (логов).
-    log_level: str = "INFO"
+    log_level: str
 
     # Часовой пояс для показа времени клиентам и шефу («заказ от 25.11, 18:14»).
     # В базе время хранится в UTC, сюда переводится только при показе.
-    timezone: str = "Europe/Podgorica"
+    timezone: str
 
     # Через сколько минут после ПОСЛЕДНЕЙ правки заказа шефу приходит сводка
     # изменений (решение от 29.11). Сам новый заказ уходит шефу сразу.
-    order_change_notify_minutes: int = 10
+    order_change_notify_minutes: int
 
     # Сколько минут держится бронь «🧺 В наличии» в корзине без оформления заказа.
-    stock_hold_minutes: int = 60
+    stock_hold_minutes: int
 
     # Определять адрес по точке на карте через OpenStreetMap (интернет-сервис).
-    # Выключается GEOCODING_ENABLED=0 — тогда остаётся только точка.
-    geocoding_enabled: bool = True
+    # 1 — да, 0 — нет (тогда остаётся только точка).
+    geocoding_enabled: bool
 
     # Контакт разработчика бота (@username): кнопка «🛠 Помощь с ботом» в /help
-    # и «👤 Мои данные». Пусто — кнопки нет. В .env, а не в настройках шефа:
-    # это кнопка разработчика, шеф её случайно не поменяет (решение от 29.11).
-    developer_contact: str = ""
+    # и «⚙️ Настройки». Пустая строка (DEVELOPER_CONTACT=) — кнопки нет. В .env, а не в
+    # настройках шефа: это кнопка разработчика, шеф её случайно не поменяет.
+    developer_contact: str
 
 
 # Один общий объект настроек на всё приложение.

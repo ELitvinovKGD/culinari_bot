@@ -18,6 +18,13 @@ os.environ.setdefault("BOT_TOKEN", "123:test")
 os.environ.setdefault("OWNER_TG_ID", "1")
 # Тесты не ходят в интернет: адрес по точке не определяем.
 os.environ.setdefault("GEOCODING_ENABLED", "0")
+# Значений по умолчанию в config.py нет — тестам тоже нужны все настройки.
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("LOG_LEVEL", "WARNING")
+os.environ.setdefault("TIMEZONE", "Europe/Podgorica")
+os.environ.setdefault("ORDER_CHANGE_NOTIFY_MINUTES", "10")
+os.environ.setdefault("STOCK_HOLD_MINUTES", "60")
+os.environ.setdefault("DEVELOPER_CONTACT", "")
 
 import pytest  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
