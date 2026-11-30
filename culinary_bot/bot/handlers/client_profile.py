@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot import texts
-from culinary_bot.bot import keyboards
+from culinary_bot.bot import keyboards, publisher
 from culinary_bot.bot.callbacks import ProfileCb
 from culinary_bot.bot.handlers import client_checkout
 from culinary_bot.bot.ui import replace_message
@@ -68,6 +68,13 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
     kb = keyboards.help_button()
     text = texts.HELP_TEXT if kb else "🛠 Если что-то не работает — нажмите «✉️ Написать шефу» внизу."
     await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(ProfileCb.filter(F.action == "guide"))
+async def cb_guide(callback: CallbackQuery, session: AsyncSession) -> None:
+    """«❓ Как заказать» из «⚙️ Настройки» — инструкция и кнопка к меню."""
+    await publisher.send_guide(callback.bot, session, callback.message.chat.id, reply_markup=keyboards.guide_to_menu())
+    await callback.answer()
 
 
 @router.callback_query(ProfileCb.filter(F.action == "help"))

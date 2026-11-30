@@ -1,9 +1,12 @@
 """
-Команды в группе: /connect — подключить группу к боту (сценарий А13).
+Группа: /connect — подключить группу к боту (сценарий А13);
+#заказ / #вналичии в посте шефа — бот отвечает кнопкой «Заказать».
 
 Бот запоминает ID группы и дальше публикует туда посты выпусков,
 анонимные посты о заказах и лишние порции.
 """
+
+import re
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus
@@ -68,3 +71,46 @@ async def cmd_connect(message: Message, session: AsyncSession, is_admin: bool, b
         text,
         keyboards.setup_buttons(("Дальше: контакт для клиентов →", SetupCb(action="step", value="contact"))),
     )
+
+
+# ---------------------------------------------------------------------------
+# #заказ / #вналичии под постами шефа (решение от 01.12)
+#
+# Шеф пишет в группе обычный пост от себя (текст, фото, что угодно) и в конце
+# ставит #заказ. Бот отвечает под постом кнопкой «🛒 Заказать». Отредактировать
+# чужое сообщение и добавить под него кнопку Telegram боту не даёт — поэтому
+# ответ (reply). Бот видит все сообщения группы, потому что он в ней админ.
+# Хештег, а не команда /order: нажатие на хештег просто ищет посты с ним,
+# а нажатие на команду отправило бы от клиента мусор в чат.
+# ---------------------------------------------------------------------------
+
+TAG_ORDER = re.compile(r"#заказ\b", re.IGNORECASE)
+TAG_STOCK = re.compile(r"#вналичии\b", re.IGNORECASE)
+
+
+# mode="search" — искать хештег в любом месте текста (по умолчанию regexp ищет только в начале).
+@router.message(
+    F.text.regexp(TAG_ORDER, mode="search")
+    | F.caption.regexp(TAG_ORDER, mode="search")
+    | F.text.regexp(TAG_STOCK, mode="search")
+    | F.caption.regexp(TAG_STOCK, mode="search")
+)
+async def on_chef_tag(message: Message, session: AsyncSession, is_admin: bool, bot: Bot, bot_username: str) -> None:
+    """
+    Пост с #заказ / #вналичии — ответить кнопкой. Только посты админов бота
+    и только в подключённой группе: на хештег от клиента бот молчит.
+
+    «Анонимный админ» группы пишет от имени самой группы (sender_chat = группа) —
+    такое сообщение тоже считаем постом шефа: так публиковать может только админ группы.
+    """
+    anonymous_admin = message.sender_chat is not None and message.sender_chat.id == message.chat.id
+    if not (is_admin or anonymous_admin):
+        return
+    if message.chat.id != await settings_service.get_group_chat_id(session):
+        return
+    body = message.text or message.caption or ""
+    if TAG_ORDER.search(body):
+        link, text, button = publisher.deep_link(bot_username, "menu"), "🛒 Заказать — по кнопке:", "🛒 Заказать"
+    else:
+        link, text, button = publisher.deep_link(bot_username, "stock"), "🧺 Заказать — по кнопке:", "🧺 Вне лавки"
+    await message.reply(text, reply_markup=keyboards.url_button(button, link))

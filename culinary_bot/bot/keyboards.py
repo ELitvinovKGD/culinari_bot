@@ -139,22 +139,34 @@ def chef_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
-def card(index: int, total: int, item: IssueItem, qty: int, cart_text: str, stock_link: bool = False) -> InlineKeyboardMarkup:
+def card(
+    index: int,
+    total: int,
+    item: IssueItem,
+    qty: int,
+    cart_text: str,
+    stock_link: bool = False,
+    in_order: int = 0,
+) -> InlineKeyboardMarkup:
     """
-    Кнопки под карточкой блюда в карусели:
+    Кнопки под карточкой блюда в карусели (вариант «А+», решение от 01.12):
 
-        [ − ] [ 2 ] [ + ]
-        [ ← ] [1/5] [ → ]
+        [ − ] [ 2 порции ] [ + ]          ← есть заказ: [ Добавить: 0 ]
+        [ ◀ Пред. ] [ 3 из 6 ] [ След. ▶ ]
         [ ✅ Оформить заказ · 3 шт. · 30 € ]   ← зелёная
+
+    Подписи — чтобы в первый раз было понятно, где количество, а где листать.
+    «Далее» на стрелке не пишем: его путали с «оформить».
     """
     kb = InlineKeyboardBuilder()
+    middle = f"Добавить: {qty}" if in_order else texts.portions(qty)
     kb.button(text="−", callback_data=CardCb(action="minus", index=index, item_id=item.id))
-    kb.button(text=str(qty), callback_data=CardCb(action="noop", index=index))
+    kb.button(text=middle, callback_data=CardCb(action="noop", index=index))
     kb.button(text="+", callback_data=CardCb(action="plus", index=index, item_id=item.id))
-    # Карусель закольцована: с последней карточки "→" ведёт на первую.
-    kb.button(text="←", callback_data=CardCb(action="show", index=(index - 1) % total))
-    kb.button(text=f"{index + 1}/{total}", callback_data=CardCb(action="noop", index=index))
-    kb.button(text="→", callback_data=CardCb(action="show", index=(index + 1) % total))
+    # Карусель закольцована: с последней карточки «След.» ведёт на первую.
+    kb.button(text="◀ Пред.", callback_data=CardCb(action="show", index=(index - 1) % total))
+    kb.button(text=f"{index + 1} из {total}", callback_data=CardCb(action="noop", index=index))
+    kb.button(text="След. ▶", callback_data=CardCb(action="show", index=(index + 1) % total))
     sizes = [3, 3]
     if item.composition:
         kb.button(text="📋 Состав", callback_data=CardCb(action="comp", index=index, item_id=item.id))
@@ -321,6 +333,13 @@ def developer_url() -> str | None:
         return None
 
 
+def guide_to_menu() -> InlineKeyboardMarkup:
+    """Под инструкцией, открытой из «⚙️ Настройки»: сразу к меню лавки."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🍽 Перейти к меню", callback_data=CardCb(action="show", index=0), style=GO)
+    return kb.as_markup()
+
+
 def help_button() -> InlineKeyboardMarkup | None:
     """«✉️ Написать разработчику» под /help."""
     url = developer_url()
@@ -336,6 +355,7 @@ def client_settings() -> InlineKeyboardMarkup:
     """
     kb = InlineKeyboardBuilder()
     kb.button(text="👤 Мои данные", callback_data=ProfileCb(action="data"))
+    kb.button(text="❓ Как заказать", callback_data=ProfileCb(action="guide"))
     if developer_url():
         kb.button(text="🛠 Помощь с ботом", callback_data=ProfileCb(action="help"))
     # Удаление данных было только командой /delete_me — кнопку найти проще,
@@ -511,10 +531,10 @@ def issues_list(items: list[Issue], archive: bool) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def issue(i: Issue, abandoned: int = 0) -> InlineKeyboardMarkup:
+def issue(i: Issue) -> InlineKeyboardMarkup:
     """
     Кнопки выпуска — набор зависит от состояния (таблица в docs/product.md).
-    abandoned — сколько клиентов собрали корзину, но не оформили (кнопка списка).
+    Незавершённые заказы — кнопкой в «📋 Заказы» (решение от 01.12).
     """
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
@@ -523,9 +543,6 @@ def issue(i: Issue, abandoned: int = 0) -> InlineKeyboardMarkup:
         kb.button(text=text, callback_data=cb)
 
     iid = i.id
-    if abandoned and i.status == IssueStatus.OPEN:
-        add(f"🛒 Незавершённые заказы ({abandoned})", IssueCb(action="carts", issue_id=iid))
-        sizes.append(1)
     if i.status in (IssueStatus.DRAFT, IssueStatus.OPEN):
         add("✏️ Название", FieldCb(entity="issue", obj_id=iid, field="title"))
         add("✏️ Шапка", FieldCb(entity="issue", obj_id=iid, field="header"))
@@ -618,7 +635,7 @@ def cart_reminder(issue: Issue) -> InlineKeyboardMarkup:
 def abandoned(issue_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="✉️ Напомнить всем", callback_data=IssueCb(action="carts_remind", issue_id=issue_id))
-    kb.button(text="← Выпуск", callback_data=IssueCb(action="view", issue_id=issue_id))
+    kb.button(text="← Заказы", callback_data=IssueCb(action="orders", issue_id=issue_id))
     kb.adjust(1)
     return kb.as_markup()
 
@@ -650,13 +667,23 @@ def confirm(text: str, cb, back_cb) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def orders_list(issue_id: int, orders: list[Order], page: int = 0, show_all: bool = False) -> InlineKeyboardMarkup:
+def orders_list(
+    issue_id: int, orders: list[Order], page: int = 0, show_all: bool = False, abandoned: int = 0
+) -> InlineKeyboardMarkup:
     """
     Заказы выпуска у шефа: по 15 на странице; по умолчанию только неотданные,
     «Показать все» — с доставленными и отменёнными (решение от 26.11).
+    Первой строкой — «🛒 Незавершённые (N)», если такие есть (решение от 01.12):
+    отдельной кнопкой, не среди заказов — у них нет номера, данных и их нет в Excel.
     """
     shown, page, pages = paging.page_of(orders, page, paging.ORDERS_PAGE)
     kb = InlineKeyboardBuilder()
+    if abandoned:
+        kb.row(
+            InlineKeyboardButton(
+                text=f"🛒 Незавершённые ({abandoned})", callback_data=IssueCb(action="carts", issue_id=issue_id).pack()
+            )
+        )
     for o in shown:
         icon = texts.order_status_for_admin(o).split()[0]
         kb.row(
@@ -736,8 +763,29 @@ def settings(pickup_enabled: bool) -> InlineKeyboardMarkup:
     kb.button(text="✏️ Шапка поста о заказе", callback_data=FieldCb(entity="setting", field="order_post_header"))
     kb.button(text="✏️ Концовка поста о заказе", callback_data=FieldCb(entity="setting", field="order_post_footer"))
     kb.button(text="↩️ Стандартные тексты поста", callback_data=SetCb(action="reset_post"))
+    # Инструкция «Как заказать» (решение от 01.12): скрин и пост в группу.
+    kb.button(text="📸 Скрин для инструкции", callback_data=SetCb(action="guide_photo"))
+    kb.button(text="📣 Инструкция в группу", callback_data=SetCb(action="guide_post"))
     kb.button(text="← Админка", callback_data=AdmCb(section="home"))
     kb.adjust(1)
+    return kb.as_markup()
+
+
+def guide_photo_actions(has_photo: bool) -> InlineKeyboardMarkup:
+    """Пока ждём скрин: отменить или убрать текущий."""
+    kb = InlineKeyboardBuilder()
+    if has_photo:
+        kb.button(text="🗑 Убрать скрин (только текст)", callback_data=SetCb(action="guide_clear"))
+    kb.button(text="Отмена", callback_data=SetCb(action="guide_cancel"))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def guide_photo_confirm() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ Сохранить", callback_data=SetCb(action="guide_save"), style=GO)
+    kb.button(text="Отмена", callback_data=SetCb(action="guide_cancel"))
+    kb.adjust(2)
     return kb.as_markup()
 
 

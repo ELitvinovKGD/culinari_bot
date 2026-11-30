@@ -14,10 +14,10 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot import texts
-from culinary_bot.bot import keyboards
+from culinary_bot.bot import keyboards, publisher
 from culinary_bot.bot.callbacks import CardCb, CheckoutCb, ListCb
 from culinary_bot.bot.ui import replace_message
-from culinary_bot.db.models import Customer, Issue, IssueItem
+from culinary_bot.db.models import Customer, Issue, IssueItem, utcnow
 from culinary_bot.services import ServiceError
 from culinary_bot.services import cart as cart_service
 from culinary_bot.services import issues as issue_service
@@ -78,9 +78,12 @@ async def card_view(session: AsyncSession, customer: Customer, issue: Issue, ind
     cart_text = texts.cart_button(cart_service.cart_count(cart), cart_service.cart_total_cents(cart))
     existing = await existing_order(session, customer, issue)
     in_order = existing.menu_quantities.get(item.id, 0) if existing else 0
-    text = texts.card_text(item, index, len(items), in_order)
+    # Подсказка «что за что отвечает» — тем, кто ещё ни разу не заказывал.
+    newbie = not await order_service.customer_orders(session, customer, limit=1)
+    text = texts.card_text(item, index, len(items), in_order, hint=newbie)
     stock_link = await has_stock(session)
-    return text, keyboards.card(index, len(items), item, qty, cart_text, stock_link), item.photo_file_id
+    kb = keyboards.card(index, len(items), item, qty, cart_text, stock_link, in_order)
+    return text, kb, item.photo_file_id
 
 
 async def list_view(session: AsyncSession, customer: Customer, issue: Issue, page: int = 0):
@@ -95,11 +98,19 @@ async def list_view(session: AsyncSession, customer: Customer, issue: Issue, pag
 
 
 async def show_menu(message: Message, session: AsyncSession, customer: Customer) -> None:
-    """Показать первую карточку открытого выпуска (или «лавка закрыта»)."""
+    """
+    Показать первую карточку открытого выпуска (или «лавка закрыта»).
+
+    В самый первый раз — сначала инструкция «Как заказать», сразу за ней меню
+    (решение от 01.12: люди «натыкали» плюсиков и думали, что заказали).
+    """
     issue = await current_issue_or_none(session)
     if issue is None or not issue_service.active_items(issue):
         await message.answer(texts.NO_OPEN_ISSUE)
         return
+    if customer.guide_seen_at is None:
+        await publisher.send_guide(message.bot, session, message.chat.id)
+        customer.guide_seen_at = utcnow()
     text, kb, photo = await card_view(session, customer, issue, 0)
     if photo:
         await message.answer_photo(photo, caption=text, reply_markup=kb)

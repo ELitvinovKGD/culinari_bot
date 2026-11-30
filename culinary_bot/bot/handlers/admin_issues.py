@@ -60,7 +60,7 @@ async def send_issue(message: Message, session: AsyncSession, issue: Issue) -> N
     # Незавершённые заказы (брошенные корзины) — пока приём открыт (решение от 30.11).
     abandoned = len(await cart_service.abandoned_carts(session, issue)) if issue.status == IssueStatus.OPEN else 0
     await message.answer(
-        texts.issue_for_admin(issue, len(orders), total, abandoned), reply_markup=keyboards.issue(issue, abandoned)
+        texts.issue_for_admin(issue, len(orders), total, abandoned), reply_markup=keyboards.issue(issue)
     )
 
 
@@ -507,7 +507,11 @@ async def cb_orders(callback: CallbackQuery, callback_data: IssueCb, session: As
     shown = orders if show_all else [o for o in orders if o.status == OrderStatus.ACCEPTED]
     title = f"<b>Заказы — {texts.esc(issue.title)}</b>\n"
     title += f"Все: {len(shown)}" if show_all else f"Неотданные: {len(shown)} из {len(orders)}"
-    kb = keyboards.orders_list(issue.id, shown, callback_data.page, show_all)
+    # Незавершённые (брошенные корзины) — здесь, где шеф ищет «кто что заказал» (01.12).
+    abandoned = len(await cart_service.abandoned_carts(session, issue)) if issue.status == IssueStatus.OPEN else 0
+    if abandoned:
+        title += f" · 🛒 не завершили: {abandoned}"
+    kb = keyboards.orders_list(issue.id, shown, callback_data.page, show_all, abandoned)
     # Первое открытие — новым сообщением; листание и переключатель — на месте.
     if callback_data.page or callback.message.text and callback.message.text.startswith("Заказы"):
         await replace_message(callback, title, kb)

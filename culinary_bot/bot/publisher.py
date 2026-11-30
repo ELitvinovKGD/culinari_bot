@@ -72,6 +72,24 @@ async def send_safe(
         return False
 
 
+async def send_guide(
+    bot: Bot,
+    session: AsyncSession,
+    chat_id: int,
+    *,
+    text: str = texts.GUIDE_TEXT,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    photo: str | None = None,
+) -> bool:
+    """
+    Инструкция «Как заказать»: скрин из настроек (если шеф загрузил) и под ним 4 шага.
+
+    photo — подставить другой скрин (предпросмотр у шефа до сохранения).
+    """
+    photo = photo or await settings_service.get_value(session, settings_service.GUIDE_PHOTO)
+    return await send_safe(bot, chat_id, text, reply_markup, photo=photo)
+
+
 async def notify_admins(
     bot: Bot,
     session: AsyncSession,

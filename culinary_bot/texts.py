@@ -195,15 +195,42 @@ def menu_post_text(issue: Issue, order_link: str | None = None) -> str:
     return "\n\n".join(parts)
 
 
-def card_text(item: IssueItem, index: int, total: int, in_order: int = 0) -> str:
+def portions(n: int) -> str:
+    """«1 порция», «2 порции», «5 порций» — русское склонение по числу."""
+    if n % 10 == 1 and n % 100 != 11:
+        word = "порция"
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        word = "порции"
+    else:
+        word = "порций"
+    return f"{n} {word}"
+
+
+GUIDE_TEXT = (
+    "<b>Как заказать — 4 шага</b>\n\n"
+    "1️⃣ Листайте блюда ◀ ▶, количество — кнопками − +\n"
+    "2️⃣ Нажмите зелёную «✅ Оформить заказ»\n"
+    "3️⃣ Имя, телефон и адрес — один раз, дальше бот их запомнит\n"
+    "4️⃣ Дождитесь сообщения «✅ Ваш заказ принят» — без него шеф заказ не получит"
+)
+
+GUIDE_GROUP_TEXT = "🛒 <b>Как заказать в боте</b>\n\n" + GUIDE_TEXT.split("\n\n", 1)[1]
+
+CARD_HINT = "<i>− + — сколько порций · ◀ ▶ — другие блюда</i>"
+
+
+def card_text(item: IssueItem, index: int, total: int, in_order: int = 0, hint: bool = False) -> str:
     """
     Карточка блюда в карусели клиента (состав — по кнопке «📋 Состав»).
 
     in_order — сколько этого блюда УЖЕ в оформленном заказе клиента
-    (при дозаказе кнопки −/+ меняют только добавку).
+    (при дозаказе кнопки −/+ меняют только добавку — на кнопке «Добавить: N»).
+    hint — подсказка, что за что отвечает: для тех, кто ещё ни разу не заказывал
+    (замечание шефа 01.12: в первый раз непонятно, где количество, где листать).
     """
-    already = f"\n🧾 В вашем заказе: {in_order}" if in_order else ""
-    return f"{item_block(item)}{already}\n\n<i>Блюдо {index + 1} из {total}</i>"
+    already = f"\n🧾 Уже в заказе: {in_order}" if in_order else ""
+    footer = CARD_HINT if hint else f"<i>Блюдо {index + 1} из {total}</i>"
+    return f"{item_block(item)}{already}\n\n{footer}"
 
 
 # Всплывающее окно Telegram (show_alert) вмещает максимум 200 символов.
@@ -218,7 +245,7 @@ def composition_text(item: IssueItem) -> str:
 def cart_button(count: int, total_cents: int) -> str:
     """Подпись кнопки корзины под карточкой."""
     if count == 0:
-        return "🛒 Корзина пуста"
+        return "🛒 Корзина пуста — жмите +"
     return f"✅ Оформить заказ · {count} шт. · {format_price(total_cents)}"
 
 

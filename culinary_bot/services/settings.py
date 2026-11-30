@@ -24,6 +24,7 @@ PICKUP_ENABLED = "pickup_enabled"  # "1" — самовывоз включён, 
 PICKUP_ADDRESS = "pickup_address"  # адрес самовывоза
 ORDER_POST_HEADER = "order_post_header"  # первая строка поста о заказе в группе
 ORDER_POST_FOOTER = "order_post_footer"  # последняя строка поста о заказе
+GUIDE_PHOTO = "guide_photo"  # file_id скрина для инструкции «Как заказать» (пусто — только текст)
 CHEF_CONTACT = "chef_contact"  # @username шефа для кнопок «✉️ Написать шефу» (без @)
 
 # Значения по умолчанию — используются, пока шеф не задал своё.

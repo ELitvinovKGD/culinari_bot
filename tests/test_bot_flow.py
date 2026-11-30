@@ -127,6 +127,11 @@ class Harness:
         msg = fake_message(chat_id or user_id, text, user_id)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
+    async def send_photo(self, user_id: int, caption: str = "", chat_id: int | None = None) -> None:
+        """Прислать фото (например, скрин для инструкции)."""
+        msg = fake_message(chat_id or user_id, caption, user_id, photo=True)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
     async def time_passes(self) -> None:
         """Прошло 10 минут: фоновая задача шлёт шефу сводки изменений (minutes=0 — сразу)."""
         await jobs.send_due_changes(self.bot, self.maker, minutes=0)
@@ -501,7 +506,9 @@ async def test_reorder_adds_to_order(harness, monkeypatch):
 
     # Дозаказ: карточка показывает «в заказе 2», «Итого» — всё вместе.
     await h.send(CLIENT, "🍽 Меню")
-    assert "В вашем заказе: 2" in h.fake.texts()[-1]
+    assert "Уже в заказе: 2" in h.fake.texts()[-1]
+    labels = [b.text for row in h.fake.calls[-1].reply_markup.inline_keyboard for b in row]
+    assert "Добавить: 0" in labels and "◀ Пред." in labels and "1 из 1" in labels
     await h.click(CLIENT, CardCb(action="plus", index=0, item_id=1))
     await h.click(CLIENT, CheckoutCb(action="list"))
     await h.click(CLIENT, ListCb(action="next"))
@@ -1143,7 +1150,7 @@ async def test_help_developer_contact(harness, monkeypatch):
 
     monkeypatch.setattr(settings, "developer_contact", "@evg_dev")
     await h.send(CLIENT, "⚙️ Настройки")
-    assert labels() == ["👤 Мои данные", "🛠 Помощь с ботом", "🗑 Удалить мои данные"]
+    assert labels() == ["👤 Мои данные", "❓ Как заказать", "🛠 Помощь с ботом", "🗑 Удалить мои данные"]
     await h.click(CLIENT, ProfileCb(action="help"))
     assert h.fake.calls[-2].reply_markup.inline_keyboard[0][0].url == "https://t.me/evg_dev"
     await h.click(CLIENT, ProfileCb(action="data"))
@@ -1187,9 +1194,12 @@ async def test_abandoned_carts_and_green_buttons(harness):
     await h.click(CLIENT, CardCb(action="plus", index=0, item_id=item_id))
     assert await jobs.remind_abandoned_carts(h.bot, h.maker, minutes=0) == 1
 
-    # Шеф: строка в выпуске, список, «Напомнить всем» — с вопросом (напоминали только что).
+    # Шеф: строка в выпуске; в «📋 Заказы» — кнопка «🛒 Незавершённые (1)» первой строкой (01.12).
     await h.click(OWNER, IssueCb(action="view", issue_id=lavka_id))
     assert "Не завершили заказ: 1" in h.fake.texts()[-1]
+    await h.click(OWNER, IssueCb(action="orders", issue_id=lavka_id))
+    assert "не завершили: 1" in h.fake.texts()[-1]
+    assert h.fake.calls[-2].reply_markup.inline_keyboard[0][0].text == "🛒 Незавершённые (1)"
     await h.click(OWNER, IssueCb(action="carts", issue_id=lavka_id))
     assert "Суп ×2" in h.fake.texts()[-1]
     await h.click(OWNER, IssueCb(action="carts_remind", issue_id=lavka_id))
@@ -1197,3 +1207,65 @@ async def test_abandoned_carts_and_green_buttons(harness):
     await h.click(OWNER, IssueCb(action="carts_remind_yes", issue_id=lavka_id))
     assert any("Шеф напоминает" in t for t in h.fake.texts())
     assert "Напомнили: 1 из 1" in h.fake.texts()[-1]
+
+
+async def test_package_01_12(harness):
+    """
+    01.12: инструкция «Как заказать» перед первым меню (один раз) и из «⚙️ Настройки»;
+    скрин инструкции в настройках шефа и пост в группу; #заказ / #вналичии под постами
+    шефа; понятные кнопки карточки для новичка.
+    """
+    from aiogram.methods import SendPhoto
+
+    from culinary_bot.bot.callbacks import ProfileCb, SetCb
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import issues as issue_service
+
+    h = harness
+    await h.send(OWNER, "/connect", chat_id=GROUP)
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Суп", price_cents=1000)
+        lavka = await issue_service.create_draft(s, "Лавка")
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.open_issue(s, lavka)
+        await s.commit()
+
+    # Шеф загружает скрин: предпросмотр как у клиента → «Сохранить».
+    await h.click(OWNER, SetCb(action="guide_photo"))
+    await h.send_photo(OWNER, "скрин")
+    assert any(isinstance(c, SendPhoto) and c.chat_id == OWNER and "Как заказать" in (c.caption or "") for c in h.fake.calls)
+    await h.click(OWNER, SetCb(action="guide_save"))
+    assert "Скрин сохранён" in h.fake.texts()[-1]
+
+    # Новый клиент: сначала инструкция со скрином, сразу за ней меню с подсказкой.
+    await h.send(CLIENT, "🍽 Меню лавки")
+    guide = [c for c in h.fake.calls if isinstance(c, SendPhoto) and c.chat_id == CLIENT and "Как заказать" in (c.caption or "")]
+    assert guide and "Ваш заказ принят" in guide[-1].caption
+    card = h.fake.calls[-1]
+    assert "сколько порций" in (card.text or card.caption)
+    labels = [b.text for row in card.reply_markup.inline_keyboard for b in row]
+    assert "0 порций" in labels and "След. ▶" in labels and "🛒 Корзина пуста — жмите +" in labels
+    # Второй раз — без инструкции.
+    before = len(guide)
+    await h.send(CLIENT, "🍽 Меню лавки")
+    again = [c for c in h.fake.calls if isinstance(c, SendPhoto) and c.chat_id == CLIENT and "Как заказать" in (c.caption or "")]
+    assert len(again) == before
+    # Из «⚙️ Настройки» — когда угодно, с кнопкой к меню.
+    await h.click(CLIENT, ProfileCb(action="guide"))
+    assert h.fake.calls[-2].reply_markup.inline_keyboard[0][0].text == "🍽 Перейти к меню"
+
+    # Инструкция в группу — с кнопкой «Заказать».
+    await h.click(OWNER, SetCb(action="guide_post"))
+    post = [c for c in h.fake.calls if getattr(c, "chat_id", None) == GROUP and "Как заказать в боте" in (getattr(c, "caption", "") or "")]
+    assert post and post[-1].reply_markup.inline_keyboard[0][0].url.endswith("start=menu")
+
+    # #заказ от шефа — ответ с кнопкой; от клиента — тишина; #вналичии — «Вне лавки».
+    calls = len(h.fake.calls)
+    await h.send(CLIENT, "Хочу! #заказ", chat_id=GROUP)
+    assert len(h.fake.calls) == calls
+    await h.send(OWNER, "Котлетки на сковородке, ещё можно успеть 🔥\n#заказ", chat_id=GROUP)
+    reply = h.fake.calls[-1]
+    assert reply.chat_id == GROUP and (reply.reply_parameters is not None or getattr(reply, "reply_to_message_id", None))
+    assert reply.reply_markup.inline_keyboard[0][0].url.endswith("start=menu")
+    await h.send(OWNER, "Капуста готова #вналичии", chat_id=GROUP)
+    assert h.fake.calls[-1].reply_markup.inline_keyboard[0][0].url.endswith("start=stock")
