@@ -17,6 +17,7 @@ from culinary_bot.bot.handlers import admin_catalog, admin_picker, admin_stock, 
 from culinary_bot.bot.ui import replace_message
 from culinary_bot.db.models import DeliveryType, Issue, IssueItem, IssueKind, IssueStatus, OrderStatus, utcnow
 from culinary_bot.services import ServiceError
+from culinary_bot.services import cart as cart_service
 from culinary_bot.services import catalog as catalog_service
 from culinary_bot.services import export as export_service
 from culinary_bot.services import issues as issue_service
@@ -56,7 +57,46 @@ async def send_issue(message: Message, session: AsyncSession, issue: Issue) -> N
         return
     orders = await order_service.issue_orders(session, issue, include_cancelled=False)
     total = sum(o.total_cents for o in orders)
-    await message.answer(texts.issue_for_admin(issue, len(orders), total), reply_markup=keyboards.issue(issue))
+    # Незавершённые заказы (брошенные корзины) — пока приём открыт (решение от 30.11).
+    abandoned = len(await cart_service.abandoned_carts(session, issue)) if issue.status == IssueStatus.OPEN else 0
+    await message.answer(
+        texts.issue_for_admin(issue, len(orders), total, abandoned), reply_markup=keyboards.issue(issue, abandoned)
+    )
+
+
+@router.callback_query(IssueCb.filter(F.action.in_({"carts", "carts_remind", "carts_remind_yes"})))
+async def cb_carts(callback: CallbackQuery, callback_data: IssueCb, session: AsyncSession, bot: Bot) -> None:
+    """
+    «🛒 Незавершённые заказы»: кто собрал корзину, но не оформил; «✉️ Напомнить всем».
+
+    Если кому-то напоминали меньше часа назад — сначала спросить, чтобы не
+    завалить клиента одинаковыми сообщениями.
+    """
+    issue = await load_issue(callback, session, callback_data.issue_id)
+    if not issue:
+        return
+    carts = await cart_service.abandoned_carts(session, issue)
+    if not carts:
+        await callback.answer("Незавершённых заказов нет 👍", show_alert=True)
+        return
+    action = callback_data.action
+    if action == "carts":
+        await callback.message.answer(texts.abandoned_list(carts), reply_markup=keyboards.abandoned(issue.id))
+    elif action == "carts_remind" and any(cart_service.reminded_recently(c) for c in carts):
+        await callback.message.answer(
+            "Некоторым из них напоминали меньше часа назад. Всё равно напомнить всем?",
+            reply_markup=keyboards.confirm(
+                "✉️ Да, напомнить",
+                IssueCb(action="carts_remind_yes", issue_id=issue.id),
+                IssueCb(action="carts", issue_id=issue.id),
+            ),
+        )
+    else:
+        sent = 0
+        for cart in carts:
+            sent += await jobs.send_cart_reminder(bot, session, cart, issue, by_chef=True)
+        await callback.message.answer(f"✉️ Напомнили: {sent} из {len(carts)}.")
+    await callback.answer()
 
 
 async def send_item(message: Message, session: AsyncSession, item: IssueItem) -> None:

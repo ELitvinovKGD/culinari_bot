@@ -1152,3 +1152,48 @@ async def test_help_developer_contact(harness, monkeypatch):
     assert any("удал" in t.lower() for t in h.fake.texts()[-2:])
     await h.send(CLIENT, "👤 Мои данные")  # старая кнопка ещё работает
     assert "Мои данные" in h.fake.texts()[-1]
+
+
+async def test_abandoned_carts_and_green_buttons(harness):
+    """
+    30.11: брошенная корзина — автоматическое напоминание один раз (новое — только
+    после новой правки); шеф видит «🛒 Незавершённые заказы» и может напомнить сам
+    (с вопросом, если напоминали меньше часа назад). Кнопка «✅ Оформить заказ» — зелёная.
+    """
+    from aiogram.enums import ButtonStyle
+
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import issues as issue_service
+
+    h = harness
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Суп", price_cents=1000)
+        lavka = await issue_service.create_draft(s, "Лавка")
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.open_issue(s, lavka)
+        await s.commit()
+        lavka_id, item_id = lavka.id, lavka.items[0].id
+
+    await h.send(CLIENT, "🍽 Меню лавки")
+    await h.click(CLIENT, CardCb(action="plus", index=0, item_id=item_id))
+    green = [b for row in h.fake.calls[-2].reply_markup.inline_keyboard for b in row if b.text.startswith("✅ Оформить заказ")]
+    assert green and green[0].style == ButtonStyle.SUCCESS
+
+    # Автонапоминание: один раз, потом — только после новой правки корзины.
+    assert await jobs.remind_abandoned_carts(h.bot, h.maker, minutes=0) == 1
+    note = [c for c in h.fake.calls if "Вы собрали заказ" in (getattr(c, "text", "") or "")]
+    assert note and note[-1].chat_id == CLIENT and "Суп × 1" in note[-1].text
+    assert await jobs.remind_abandoned_carts(h.bot, h.maker, minutes=0) == 0
+    await h.click(CLIENT, CardCb(action="plus", index=0, item_id=item_id))
+    assert await jobs.remind_abandoned_carts(h.bot, h.maker, minutes=0) == 1
+
+    # Шеф: строка в выпуске, список, «Напомнить всем» — с вопросом (напоминали только что).
+    await h.click(OWNER, IssueCb(action="view", issue_id=lavka_id))
+    assert "Не завершили заказ: 1" in h.fake.texts()[-1]
+    await h.click(OWNER, IssueCb(action="carts", issue_id=lavka_id))
+    assert "Суп ×2" in h.fake.texts()[-1]
+    await h.click(OWNER, IssueCb(action="carts_remind", issue_id=lavka_id))
+    assert "меньше часа назад" in h.fake.texts()[-1]
+    await h.click(OWNER, IssueCb(action="carts_remind_yes", issue_id=lavka_id))
+    assert any("Шеф напоминает" in t for t in h.fake.texts())
+    assert "Напомнили: 1 из 1" in h.fake.texts()[-1]

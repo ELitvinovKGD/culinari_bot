@@ -1,10 +1,11 @@
 """
 Фоновые задачи: то, что бот делает сам, без нажатия кнопки.
 
-Задачи две:
+Задачи три:
 1. Сводка изменений заказа шефу через 10 минут после последней правки.
 2. Снятие брони «🧺 В наличии»: если корзину с блюдами вне лавки не трогали
    дольше часа (STOCK_HOLD_MINUTES), порции возвращаются в остаток.
+3. Напоминание о незавершённом заказе (брошенной корзине) через 30 минут.
 
 С 29.11: новый заказ уходит шефу и в группу СРАЗУ (announce_order, вызывается
 при оформлении). Клиент может менять заказ до закрытия приёма, а шефу
@@ -26,8 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from culinary_bot import texts
 from culinary_bot.bot import keyboards, publisher
 from culinary_bot.config import settings
-from culinary_bot.db.models import Order
+from culinary_bot.db.models import Order, utcnow
 from culinary_bot.services import cart as cart_service
+from culinary_bot.services import issues as issue_service
 from culinary_bot.services import orders as order_service
 
 log = logging.getLogger(__name__)
@@ -78,6 +80,37 @@ async def flush_changes(bot: Bot, session: AsyncSession, head: Order) -> None:
     order_service.remember_notified(head, parts)
 
 
+# Через сколько минут тишины напоминать о брошенной корзине (решение от 30.11).
+# Это не настройка, а часть поведения: 30 минут — меньше часовой брони
+# «вне лавки», чтобы клиент успел оформить, пока порции за ним.
+CART_REMINDER_MINUTES = 30
+
+
+async def send_cart_reminder(bot: Bot, session: AsyncSession, cart, issue, *, by_chef: bool) -> bool:
+    """Напомнить одному клиенту о незавершённом заказе и запомнить, когда напомнили."""
+    text = texts.cart_reminder(cart.items, cart.total_cents, by_chef=by_chef)
+    sent = await publisher.send_safe(bot, cart.customer.tg_id, text, keyboards.cart_reminder(issue))
+    # Запоминаем даже при неудаче (клиент заблокировал бота): иначе бот
+    # пытался бы снова каждые 30 секунд.
+    cart.customer.cart_reminded_at = utcnow()
+    return sent
+
+
+async def remind_abandoned_carts(bot: Bot, sessionmaker: async_sessionmaker[AsyncSession], minutes: int) -> int:
+    """Один проход: напомнить тем, кто собрал корзину и N минут её не трогал."""
+    sent = 0
+    async with sessionmaker() as session:
+        issues = [await issue_service.get_open_issue(session), await issue_service.find_stock_issue(session)]
+        for issue in issues:
+            if issue is None:
+                continue
+            for cart in await cart_service.abandoned_carts(session, issue):
+                if cart_service.needs_reminder(cart, minutes):
+                    sent += await send_cart_reminder(bot, session, cart, issue, by_chef=False)
+        await session.commit()
+    return sent
+
+
 async def send_due_changes(bot: Bot, sessionmaker: async_sessionmaker[AsyncSession], minutes: int) -> int:
     """Один проход: отправить сводки, где последней правке больше N минут. Возвращает, сколько отправлено."""
     async with sessionmaker() as session:
@@ -101,6 +134,7 @@ async def run_confirmations(bot: Bot, sessionmaker: async_sessionmaker[AsyncSess
     while True:
         try:
             await send_due_changes(bot, sessionmaker, minutes)
+            await remind_abandoned_carts(bot, sessionmaker, CART_REMINDER_MINUTES)
             await release_stock(sessionmaker, settings.stock_hold_minutes)
         except Exception:
             # Любая ошибка не должна убить задачу навсегда: пишем в журнал

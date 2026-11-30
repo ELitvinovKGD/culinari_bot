@@ -6,7 +6,8 @@
 заказа и при закрытии приёма.
 """
 
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -152,3 +153,66 @@ async def clear_cart(session: AsyncSession, customer: Customer, issue: Issue) ->
     """
     for cart_item in await get_cart(session, customer, issue):
         await session.delete(cart_item)
+
+
+# ---------------------------------------------------------------------------
+# Незавершённые заказы — брошенные корзины (решение от 30.11)
+#
+# Клиент положил блюда, но не оформил: думал, что уже заказал, или отвлёкся.
+# Шеф ничего не получил. Бот сам напоминает через 30 минут тишины, а шеф
+# видит таких клиентов в выпуске и может напомнить ещё раз.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class AbandonedCart:
+    """Чья корзина, что в ней и когда её меняли последний раз."""
+
+    customer: Customer
+    items: list[CartItem]
+    changed_at: datetime
+
+    @property
+    def total_cents(self) -> int:
+        return cart_total_cents(self.items)
+
+
+def _aware(moment: datetime) -> datetime:
+    """SQLite в тестах отдаёт время без часового пояса — считаем его UTC."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+async def abandoned_carts(session: AsyncSession, issue: Issue) -> list[AbandonedCart]:
+    """Все непустые корзины по выпуску (лавке или «вне лавки»), по клиентам."""
+    rows = await session.scalars(
+        select(CartItem)
+        .join(IssueItem)
+        .where(IssueItem.issue_id == issue.id, IssueItem.is_active.is_(True))
+        .order_by(CartItem.customer_id, IssueItem.position)
+    )
+    by_customer: dict[int, list[CartItem]] = {}
+    for item in rows:
+        by_customer.setdefault(item.customer_id, []).append(item)
+    result = []
+    for customer_id, items in by_customer.items():
+        customer = await session.get(Customer, customer_id)
+        changed = max(_aware(i.updated_at) for i in items)
+        result.append(AbandonedCart(customer=customer, items=items, changed_at=changed))
+    return result
+
+
+def needs_reminder(cart: AbandonedCart, idle_minutes: int) -> bool:
+    """
+    Пора напомнить автоматически: корзину не трогали N минут и после последней
+    правки ещё не напоминали (поменял и снова бросил — напомним ещё раз).
+    """
+    if utcnow() - cart.changed_at < timedelta(minutes=idle_minutes):
+        return False
+    reminded = cart.customer.cart_reminded_at
+    return reminded is None or _aware(reminded) < cart.changed_at
+
+
+def reminded_recently(cart: AbandonedCart, minutes: int = 60) -> bool:
+    """Напоминали меньше часа назад — шефу стоит подумать, прежде чем ещё раз."""
+    reminded = cart.customer.cart_reminded_at
+    return reminded is not None and utcnow() - _aware(reminded) < timedelta(minutes=minutes)

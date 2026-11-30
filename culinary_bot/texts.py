@@ -93,7 +93,8 @@ NOT_ADMIN = "Эта команда только для администрато�
 
 PRIVACY_NOTICE = (
     "Перед первым заказом коротко о данных:\n\n"
-    "Имя, телефон и адрес нужны только для доставки. Их видит только шеф.\n"
+    "Имя, телефон и адрес нужны только для доставки. Телефон и адрес видит только шеф,\n"
+    "а в группе появится короткий пост о заказе — с вашим именем, без телефона и адреса.\n"
     "Данные сохранятся, чтобы в следующий раз не вводить их заново.\n"
     "Удалить их можно командой /delete_me."
 )
@@ -218,12 +219,12 @@ def cart_button(count: int, total_cents: int) -> str:
     """Подпись кнопки корзины под карточкой."""
     if count == 0:
         return "🛒 Корзина пуста"
-    return f"🛒 Корзина: {count} шт. · {format_price(total_cents)} → оформить"
+    return f"✅ Оформить заказ · {count} шт. · {format_price(total_cents)}"
 
 
 def list_view_text(issue: Issue) -> str:
     """Шапка экрана «полный список блюд» (сами блюда — кнопками)."""
-    return f"<b>{esc(issue.title)}</b>\n\nПроверьте количество и нажмите «Дальше».\nНазвание блюда — открыть карточку с фото."
+    return f"<b>{esc(issue.title)}</b>\n\nПроверьте количество и нажмите «✅ Оформить заказ».\nНазвание блюда — открыть карточку с фото."
 
 
 def cart_lines(cart: list[CartItem]) -> str:
@@ -491,7 +492,31 @@ def shorten(text: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def issue_for_admin(issue: Issue, orders_count: int, total_cents: int) -> str:
+def cart_reminder(items: list[CartItem], total_cents: int, *, by_chef: bool) -> str:
+    """Напоминание клиенту о незавершённом заказе (автоматом через 30 мин или от шефа)."""
+    first = "🛒 Шеф напоминает: вы собрали заказ, но не оформили его:" if by_chef else "🛒 Вы собрали заказ, но не оформили его:"
+    lines = "\n".join(f"• {esc(ci.issue_item.name)} × {ci.quantity}" for ci in items)
+    return (
+        f"{first}\n{lines}\nИтого: {format_price(total_cents)}\n\n"
+        "Шеф получит заказ только после оформления — это пара минут."
+    )
+
+
+def abandoned_list(carts: list) -> str:
+    """Шефу: кто собрал корзину, но не оформил заказ."""
+    lines = ["🛒 <b>Не завершили заказ</b>", ""]
+    for cart in carts:
+        c = cart.customer
+        who = f"@{esc(c.username)}" if c.username else "без ника"
+        if c.name:
+            who += f" ({esc(c.name)})"
+        items = ", ".join(f"{esc(ci.issue_item.name)} ×{ci.quantity}" for ci in cart.items)
+        lines.append(f"• {who} — {items} — {format_price(cart.total_cents)}")
+    lines += ["", "Бот уже напомнил им сам через 30 минут. «✉️ Напомнить всем» — ещё раз, от вас."]
+    return "\n".join(lines)
+
+
+def issue_for_admin(issue: Issue, orders_count: int, total_cents: int, abandoned: int = 0) -> str:
     """Экран выпуска в админке."""
     lines = [f"<b>{esc(issue.title)}</b>", ISSUE_STATUS_LABEL[issue.status], ""]
     lines.append(f"<b>Шапка:</b> {esc(shorten(issue.header)) if issue.header else '— не заполнена'}")
@@ -504,6 +529,8 @@ def issue_for_admin(issue: Issue, orders_count: int, total_cents: int) -> str:
         lines.append(f"{item_number(item)} {esc(item.name)} — {format_price(item.price_cents)}{off}")
     if issue.status != IssueStatus.DRAFT:
         lines += ["", f"Заказов: {orders_count} · на сумму {format_price(total_cents)}"]
+    if abandoned:
+        lines.append(f"🛒 Не завершили заказ: {abandoned}")
     return "\n".join(lines)
 
 
@@ -512,15 +539,34 @@ def issue_for_admin(issue: Issue, orders_count: int, total_cents: int) -> str:
 # ---------------------------------------------------------------------------
 
 
+def fill_thanks(template: str, name: str | None, username: str | None) -> str:
+    """
+    Подставить в последнюю строку поста {имя} и {ник} (решение от 30.11).
+
+        «Спасибо {имя} ({ник}) за поддержку!» → «Спасибо Настя (@nastena) за поддержку!»
+
+    Нет ника — {ник} исчезает вместе с пустыми скобками и лишним пробелом:
+    «Спасибо Ева за поддержку!», а не «Спасибо Ева () за поддержку!».
+    """
+    text = template.replace("{имя}", name or "").replace("{ник}", f"@{username}" if username else "")
+    text = re.sub(r"\(\s*\)", "", text)  # пустые скобки
+    text = re.sub(r"\s{2,}", " ", text)  # двойные пробелы
+    text = re.sub(r"\s+([,!.?)])", r"\1", text)  # пробел перед знаком препинания
+    return text.strip()
+
+
 def order_group_post(order: Order, header: str, footer: str) -> str:
     """
-    Анонимный пост о заказе в группе.
+    Пост о заказе в группе: блюда из меню и количество, а в последней строке —
+    имя и/или ник заказчика, если шеф вписал туда {имя} / {ник} (решение от 30.11).
 
-    Только блюда из меню и количество: имя, телефон, адрес, комментарий,
-    номер заказа и позиции шефа сюда НЕ попадают (решение из допроса).
+    Телефон, адрес, комментарий, номер заказа и позиции шефа сюда НЕ попадают.
+    За подарок благодарим того, кто заказал, а не получателя.
     """
     lines = [f"• {esc(item.name)} — {item.quantity}" for item in order.items if not item.is_extra]
-    return f"{esc(header)}\n\n" + "\n".join(lines) + f"\n\n{esc(footer)}"
+    name = order.customer.name if order.is_gift else order.name
+    thanks = fill_thanks(footer, name, order.username)
+    return f"{esc(header)}\n\n" + "\n".join(lines) + f"\n\n{esc(thanks)}"
 
 
 def issue_closed_message(issue: Issue) -> str:

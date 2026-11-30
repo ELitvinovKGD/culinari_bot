@@ -11,6 +11,7 @@ InlineKeyboardBuilder — помощник aiogram: добавляем кноп�
 а `adjust(2, 1)` раскладывает их по рядам (2 в первом ряду, 1 во втором...).
 """
 
+from aiogram.enums import ButtonStyle
 from aiogram.types import (
     CopyTextButton,
     InlineKeyboardButton,
@@ -44,13 +45,19 @@ from culinary_bot.bot.callbacks import (
     SetupCb,
     StockCb,
 )
-from culinary_bot.db.models import Admin, Dish, Issue, IssueItem, IssueStatus, Order, OrderStatus, Recipient
+from culinary_bot.db.models import Admin, Dish, Issue, IssueItem, IssueKind, IssueStatus, Order, OrderStatus, Recipient
 from culinary_bot.services.money import format_price
 
 # ---------------------------------------------------------------------------
 # Общее: стрелки страниц
 # ---------------------------------------------------------------------------
 
+
+# Цвет кнопок (Bot API 9.4, решение от 30.11): зелёная — главное действие
+# («✅ Оформить заказ»), красная — необратимое («❌ Отменить»). В старых версиях
+# Telegram кнопки останутся обычными — ничего не сломается.
+GO = ButtonStyle.SUCCESS
+STOP = ButtonStyle.DANGER
 
 COPY_LIMIT = 256  # Telegram копирует кнопкой не больше 256 символов
 
@@ -138,7 +145,7 @@ def card(index: int, total: int, item: IssueItem, qty: int, cart_text: str, stoc
 
         [ − ] [ 2 ] [ + ]
         [ ← ] [1/5] [ → ]
-        [ 🛒 Корзина: 3 шт. · 30 € → оформить ]
+        [ ✅ Оформить заказ · 3 шт. · 30 € ]   ← зелёная
     """
     kb = InlineKeyboardBuilder()
     kb.button(text="−", callback_data=CardCb(action="minus", index=index, item_id=item.id))
@@ -156,7 +163,8 @@ def card(index: int, total: int, item: IssueItem, qty: int, cart_text: str, stoc
         # Блюд много — листать карточки долго, даём перейти к списку.
         kb.button(text=f"📋 Весь список ({total})", callback_data=CheckoutCb(action="list"))
         sizes.append(1)
-    kb.button(text=cart_text, callback_data=CheckoutCb(action="list"))
+    # Пустая корзина — обычная кнопка, есть что оформить — зелёная.
+    kb.button(text=cart_text, callback_data=CheckoutCb(action="list"), style=None if "пуста" in cart_text else GO)
     sizes.append(1)
     if stock_link:
         kb.button(text="🧺 Ещё вне лавки →", callback_data=StockCb(action="open"))
@@ -208,7 +216,9 @@ def list_view(
     nav = nav_row(page, pages, lambda p: ListCb(action="page", page=p))
     if nav:
         kb.row(*nav)
-    kb.row(InlineKeyboardButton(text=f"Дальше → {total_text}", callback_data=ListCb(action="next").pack()))
+    # Раньше было «Дальше →» — клиент принял это за «следующую страницу» и решил,
+    # что заказ уже сделан (30.11). Теперь прямо: «Оформить заказ», и зелёная.
+    kb.row(InlineKeyboardButton(text=f"✅ Оформить заказ · {total_text}", callback_data=ListCb(action="next").pack(), style=GO))
     if stock_link:
         kb.row(InlineKeyboardButton(text="🧺 Ещё вне лавки →", callback_data=StockCb(action="open").pack()))
     return kb.as_markup()
@@ -232,7 +242,7 @@ def where_to_add(has_own: bool, gifts: list[tuple[int, str]]) -> InlineKeyboardM
 def add_confirm(rid: int) -> InlineKeyboardMarkup:
     """После выбора заказа: итог по нему и «✅ Завершить заказ»."""
     kb = InlineKeyboardBuilder()
-    kb.button(text="✅ Завершить заказ", callback_data=CheckoutCb(action="add_to", rid=rid))
+    kb.button(text="✅ Завершить заказ", callback_data=CheckoutCb(action="add_to", rid=rid), style=GO)
     kb.button(text="← Куда добавить", callback_data=ListCb(action="next"))
     kb.adjust(1)
     return kb.as_markup()
@@ -251,12 +261,12 @@ def summary(has_own: bool = False, gifts: list[tuple[int, str]] | None = None) -
     gifts = gifts or []
     kb = InlineKeyboardBuilder()
     if not has_own and not gifts:
-        kb.button(text="✅ Всё верно", callback_data=CheckoutCb(action="confirm"))
+        kb.button(text="✅ Всё верно", callback_data=CheckoutCb(action="confirm"), style=GO)
     else:
         if has_own:
-            kb.button(text="✅ Завершить заказ (добавить к моему)", callback_data=CheckoutCb(action="add_to", rid=0))
+            kb.button(text="✅ Завершить заказ (добавить к моему)", callback_data=CheckoutCb(action="add_to", rid=0), style=GO)
         else:
-            kb.button(text="✅ Оформить себе", callback_data=CheckoutCb(action="confirm"))
+            kb.button(text="✅ Оформить себе", callback_data=CheckoutCb(action="confirm"), style=GO)
         for rid, name in gifts:
             kb.button(text=f"🎁 Добавить к заказу: {name}", callback_data=CheckoutCb(action="add_to", rid=rid))
         kb.button(text="🎁 Другому получателю", callback_data=CheckoutCb(action="gift"))
@@ -273,7 +283,7 @@ def single(text: str, action: str) -> InlineKeyboardMarkup:
 
 def saved_data(allow_gift: bool = True) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="✅ Да, оформить", callback_data=CheckoutCb(action="data_ok"))
+    kb.button(text="✅ Да, оформить", callback_data=CheckoutCb(action="data_ok"), style=GO)
     kb.button(text="✏️ Изменить", callback_data=CheckoutCb(action="data_edit"))
     if allow_gift:
         kb.button(text="🎁 Другому получателю", callback_data=CheckoutCb(action="gift"))
@@ -330,7 +340,7 @@ def client_settings() -> InlineKeyboardMarkup:
         kb.button(text="🛠 Помощь с ботом", callback_data=ProfileCb(action="help"))
     # Удаление данных было только командой /delete_me — кнопку найти проще,
     # и клиент видит, что может удалить свои данные (это про доверие).
-    kb.button(text="🗑 Удалить мои данные", callback_data=ProfileCb(action="delete"))
+    kb.button(text="🗑 Удалить мои данные", callback_data=ProfileCb(action="delete"), style=STOP)
     kb.adjust(1)
     return kb.as_markup()
 
@@ -381,7 +391,7 @@ def my_order(order: Order, *, editable: bool, issue_open: bool, chef_url: str | 
     if editable:
         kb.button(text="✏️ Изменить", callback_data=MyOrderCb(action="edit", order_id=order.id))
     if order.status == OrderStatus.ACCEPTED:
-        kb.button(text="❌ Отменить", callback_data=MyOrderCb(action="cancel", order_id=order.id))
+        kb.button(text="❌ Отменить", callback_data=MyOrderCb(action="cancel", order_id=order.id), style=STOP)
     if issue_open and order.status != OrderStatus.CANCELLED:
         kb.button(text="➕ Дозаказать", callback_data=MyOrderCb(action="more", order_id=order.id))
     if chef_url:
@@ -414,19 +424,19 @@ def order_editor(order_id: int, items: list[IssueItem], qty: dict[int, int], tot
     nav = nav_row(page, pages, lambda p: OrderEditCb(action="page", order_id=order_id, page=p))
     if nav:
         kb.row(*nav)
-    kb.row(InlineKeyboardButton(text=f"✅ Готово · {total_text}", callback_data=OrderEditCb(action="done", order_id=order_id).pack()))
+    kb.row(InlineKeyboardButton(text=f"✅ Готово · {total_text}", callback_data=OrderEditCb(action="done", order_id=order_id).pack(), style=GO))
     return kb.as_markup()
 
 
 def confirm_cancel(order_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="Да, отменить", callback_data=MyOrderCb(action="cancel_yes", order_id=order_id))
+    kb.button(text="Да, отменить", callback_data=MyOrderCb(action="cancel_yes", order_id=order_id), style=STOP)
     return kb.as_markup()
 
 
 def delete_me() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="Да, удалить", callback_data=DeleteMeCb(action="yes"))
+    kb.button(text="Да, удалить", callback_data=DeleteMeCb(action="yes"), style=STOP)
     kb.button(text="Нет", callback_data=DeleteMeCb(action="no"))
     return kb.as_markup()
 
@@ -501,9 +511,10 @@ def issues_list(items: list[Issue], archive: bool) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def issue(i: Issue) -> InlineKeyboardMarkup:
+def issue(i: Issue, abandoned: int = 0) -> InlineKeyboardMarkup:
     """
     Кнопки выпуска — набор зависит от состояния (таблица в docs/product.md).
+    abandoned — сколько клиентов собрали корзину, но не оформили (кнопка списка).
     """
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
@@ -512,6 +523,9 @@ def issue(i: Issue) -> InlineKeyboardMarkup:
         kb.button(text=text, callback_data=cb)
 
     iid = i.id
+    if abandoned and i.status == IssueStatus.OPEN:
+        add(f"🛒 Незавершённые заказы ({abandoned})", IssueCb(action="carts", issue_id=iid))
+        sizes.append(1)
     if i.status in (IssueStatus.DRAFT, IssueStatus.OPEN):
         add("✏️ Название", FieldCb(entity="issue", obj_id=iid, field="title"))
         add("✏️ Шапка", FieldCb(entity="issue", obj_id=iid, field="header"))
@@ -586,6 +600,25 @@ def price_apply(item_id: int, cents: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="Да, ко всем заказам", callback_data=ItemCb(action="price_all", item_id=item_id, value=cents))
     kb.button(text="Нет, только для новых", callback_data=ItemCb(action="price_new", item_id=item_id, value=cents))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def cart_reminder(issue: Issue) -> InlineKeyboardMarkup:
+    """Под напоминанием: сразу к «Итого» (лавка) или к списку «вне лавки»."""
+    if issue.kind == IssueKind.STOCK:
+        cb = StockCb(action="list")
+    else:
+        cb = ListCb(action="next")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="✅ Оформить заказ", callback_data=cb.pack(), style=GO)]]
+    )
+
+
+def abandoned(issue_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✉️ Напомнить всем", callback_data=IssueCb(action="carts_remind", issue_id=issue_id))
+    kb.button(text="← Выпуск", callback_data=IssueCb(action="view", issue_id=issue_id))
     kb.adjust(1)
     return kb.as_markup()
 
@@ -792,7 +825,7 @@ def stock_list(
     nav = nav_row(page, pages, lambda p: StockCb(action="list", page=p))
     if nav:
         kb.row(*nav)
-    kb.row(InlineKeyboardButton(text=f"🛒 Оформить → {total_text}", callback_data=StockCb(action="checkout").pack()))
+    kb.row(InlineKeyboardButton(text=f"✅ Оформить заказ · {total_text}", callback_data=StockCb(action="checkout").pack(), style=GO))
     if lavka_link:
         kb.row(InlineKeyboardButton(text="🍽 Меню лавки →", callback_data=CardCb(action="show", index=0).pack()))
     # Выход есть всегда — раньше без открытой лавки с этого экрана некуда было уйти (замечание 29.11).
@@ -828,7 +861,7 @@ def stock_where(orders: list[Order]) -> InlineKeyboardMarkup:
 def stock_add_confirm(order_id: int) -> InlineKeyboardMarkup:
     """После выбора заказа: итог по нему и «✅ Завершить заказ»."""
     kb = InlineKeyboardBuilder()
-    kb.button(text="✅ Завершить заказ", callback_data=StockCb(action="to", order_id=order_id))
+    kb.button(text="✅ Завершить заказ", callback_data=StockCb(action="to", order_id=order_id), style=GO)
     kb.button(text="← Куда добавить", callback_data=StockCb(action="checkout"))
     kb.adjust(1)
     return kb.as_markup()

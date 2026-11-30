@@ -10,6 +10,8 @@
 
 import re
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot.db.models import Setting
@@ -29,7 +31,7 @@ DEFAULTS: dict[str, str] = {
     PICKUP_ENABLED: "1",
     PICKUP_ADDRESS: "",
     ORDER_POST_HEADER: "Поступил заказ на следующие позиции:",
-    ORDER_POST_FOOTER: "Спасибо за поддержку! ❤️",
+    ORDER_POST_FOOTER: "Спасибо {имя} за поддержку! ❤️",
 }
 
 
@@ -42,12 +44,25 @@ async def get_value(session: AsyncSession, key: str) -> str | None:
 
 
 async def set_value(session: AsyncSession, key: str, value: str | None) -> None:
-    """Сохранить настройку (создать, если её ещё не было)."""
-    setting = await session.get(Setting, key)
-    if setting is None:
-        session.add(Setting(key=key, value=value))
-    else:
-        setting.value = value
+    """
+    Сохранить настройку (создать, если её ещё не было) — ОДНОЙ командой базы.
+
+    Раньше было «прочитать → нет → вставить». Если два сообщения приходили
+    почти одновременно (шеф дважды отправил /connect), оба видели «нет», оба
+    вставляли, и второе падало: «такая настройка уже есть» (лог 30.11).
+    Теперь «вставь или обнови» (INSERT … ON CONFLICT DO UPDATE): база сама
+    делает это атомарно — гонки быть не может. Так умеют и PostgreSQL, и SQLite.
+    """
+    dialect = (await session.connection()).dialect.name
+    insert = pg_insert if dialect == "postgresql" else sqlite_insert
+    stmt = insert(Setting).values(key=key, value=value)
+    stmt = stmt.on_conflict_do_update(index_elements=[Setting.key], set_={"value": value})
+    await session.execute(stmt)
+    # Если эта настройка уже загружена в текущий сеанс — освежить её,
+    # иначе get_value вернул бы старое значение из памяти.
+    cached = session.identity_map.get(session.identity_key(Setting, key)) if hasattr(session, "identity_map") else None
+    if cached is not None:
+        await session.refresh(cached)
 
 
 async def reset_value(session: AsyncSession, key: str) -> None:

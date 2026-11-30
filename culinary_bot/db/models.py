@@ -135,6 +135,10 @@ class Customer(Base):
     # в таблице «Доставка» своя колонка «Как найти».
     address_note: Mapped[str | None] = mapped_column(Text)
 
+    # Когда бот последний раз напоминал о незавершённом заказе (брошенной корзине,
+    # решение от 30.11). Новое напоминание — только если корзину меняли после него.
+    cart_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # Видел ли клиент уведомление о личных данных (показываем один раз).
     privacy_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
 

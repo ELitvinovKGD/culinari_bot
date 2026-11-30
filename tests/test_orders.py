@@ -264,3 +264,40 @@ def test_find_maps_link():
 
     assert find_maps_link("вот https://maps.app.goo.gl/AbC123 спасибо") == "https://maps.app.goo.gl/AbC123"
     assert find_maps_link("ул. Морская 5, Будва") is None
+
+
+async def test_set_value_is_upsert(session):
+    """
+    Запись настройки — «вставь или обнови» одной командой (30.11): повторная
+    запись не падает, а читается всегда свежее значение.
+    """
+    from culinary_bot.services import settings as settings_service
+
+    await settings_service.set_value(session, "group_chat_id", "-100")
+    assert await settings_service.get_value(session, "group_chat_id") == "-100"
+    await settings_service.set_value(session, "group_chat_id", "-200")  # раньше здесь могла быть гонка
+    assert await settings_service.get_value(session, "group_chat_id") == "-200"
+
+
+def test_fill_thanks():
+    """{имя} и {ник} в последней строке поста; без ника — ни пустых скобок, ни двойных пробелов."""
+    from culinary_bot.texts import fill_thanks
+
+    assert fill_thanks("Спасибо {имя} ({ник}) за поддержку!", "Настя", "nastena") == "Спасибо Настя (@nastena) за поддержку!"
+    assert fill_thanks("Спасибо {имя} ({ник}) за поддержку!", "Ева", None) == "Спасибо Ева за поддержку!"
+    assert fill_thanks("Спасибо {ник} за поддержку! ❤️", "Ева", None) == "Спасибо за поддержку! ❤️"
+    assert fill_thanks("Спасибо за поддержку! ❤️", "Ева", "eva") == "Спасибо за поддержку! ❤️"
+
+
+async def test_group_post_thanks_with_name_and_nick(session, open_issue):
+    """Последняя строка поста о заказе: {имя} и {ник} заказчика (30.11)."""
+    from culinary_bot.texts import order_group_post
+
+    customer = await make_customer(session)
+    customer.username = "nastena_mol4un"
+    await cart.change_quantity(session, customer, open_issue.items[0], +2)
+    order = await orders.place_order(session, customer, open_issue, comment=None)
+    order.username = "nastena_mol4un"
+    post = order_group_post(order, "Поступил заказ:", "Спасибо {имя} ({ник}) за поддержку!")
+    assert post.endswith(f"Спасибо {order.name} (@nastena_mol4un) за поддержку!")
+    assert "— 2" in post and order.phone not in post
