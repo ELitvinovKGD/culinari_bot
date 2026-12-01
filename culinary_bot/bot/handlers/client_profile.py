@@ -17,6 +17,7 @@ from culinary_bot.bot.ui import replace_message
 from culinary_bot.db.models import Customer
 from culinary_bot.services import ServiceError
 from culinary_bot.services import recipients as recipient_service
+from culinary_bot.services import settings as settings_service
 
 router = Router(name="client_profile")
 
@@ -27,15 +28,17 @@ async def send_my_data(message: Message, session: AsyncSession, customer: Custom
 
 
 @router.message(F.text == texts.BTN_SETTINGS)
-async def btn_settings(message: Message, state: FSMContext) -> None:
+async def btn_settings(message: Message, state: FSMContext, session: AsyncSession) -> None:
     """«⚙️ Настройки»: мои данные, помощь с ботом, удалить данные."""
     await state.clear()
-    await message.answer(texts.SETTINGS_TEXT, reply_markup=keyboards.client_settings())
+    chef_url = await settings_service.get_chef_contact_url(session)
+    await message.answer(texts.SETTINGS_TEXT, reply_markup=keyboards.client_settings(chef_url))
 
 
 @router.callback_query(ProfileCb.filter(F.action == "settings"))
-async def cb_settings(callback: CallbackQuery) -> None:
-    await replace_message(callback, texts.SETTINGS_TEXT, keyboards.client_settings())
+async def cb_settings(callback: CallbackQuery, session: AsyncSession) -> None:
+    chef_url = await settings_service.get_chef_contact_url(session)
+    await replace_message(callback, texts.SETTINGS_TEXT, keyboards.client_settings(chef_url))
     await callback.answer()
 
 

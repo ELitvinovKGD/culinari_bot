@@ -118,15 +118,27 @@ def main_menu(is_admin: bool) -> ReplyKeyboardMarkup:
 
 def client_menu(for_admin: bool = False) -> ReplyKeyboardMarkup:
     """Клавиатура покупателя. for_admin — админ смотрит «как клиент»: внизу «👨‍🍳 Режим шефа»."""
+    # «✉️ Написать шефу» переехала в «⚙️ Настройки» и под заказ (решение от 01.12):
+    # на ряд меньше — меньше закрыто экрана.
     rows = [
         [KeyboardButton(text=texts.BTN_MENU), KeyboardButton(text=texts.BTN_STOCK)],
         [KeyboardButton(text=texts.BTN_MY_ORDERS), KeyboardButton(text=texts.BTN_SETTINGS)],
-        [KeyboardButton(text=texts.BTN_WRITE_CHEF)],
     ]
     if for_admin:
         rows.append([KeyboardButton(text=texts.BTN_CHEF_MODE)])
-    # resize_keyboard — кнопки компактные, а не на пол-экрана.
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return _bottom(rows)
+
+
+def _bottom(rows: list[list[KeyboardButton]]) -> ReplyKeyboardMarkup:
+    """
+    Нижняя клавиатура бота.
+
+    resize_keyboard — кнопки компактные, а не на пол-экрана.
+    one_time_keyboard — после нажатия клавиатура сама сворачивается (решение
+    от 01.12): на телефоне она закрывала карточку блюда и «✅ Оформить заказ».
+    Вернуть её — значок клавиатуры в поле ввода.
+    """
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, one_time_keyboard=True)
 
 
 def chef_menu() -> ReplyKeyboardMarkup:
@@ -136,7 +148,7 @@ def chef_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton(text=texts.BTN_CATALOG), KeyboardButton(text=texts.BTN_ADMIN)],
         [KeyboardButton(text=texts.BTN_CLIENT_MODE)],
     ]
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return _bottom(rows)
 
 
 def card(
@@ -348,7 +360,7 @@ def help_button() -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✉️ Написать разработчику", url=url)]])
 
 
-def client_settings() -> InlineKeyboardMarkup:
+def client_settings(chef_url: str | None = None) -> InlineKeyboardMarkup:
     """
     «⚙️ Настройки» клиента (решение от 29.11): мои данные, помощь с ботом,
     удалить данные. «Помощь» — только если задан контакт разработчика.
@@ -356,6 +368,8 @@ def client_settings() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="👤 Мои данные", callback_data=ProfileCb(action="data"))
     kb.button(text="❓ Как заказать", callback_data=ProfileCb(action="guide"))
+    if chef_url:
+        kb.button(text=texts.BTN_WRITE_CHEF, url=chef_url)
     if developer_url():
         kb.button(text="🛠 Помощь с ботом", callback_data=ProfileCb(action="help"))
     # Удаление данных было только командой /delete_me — кнопку найти проще,

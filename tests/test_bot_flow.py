@@ -1143,6 +1143,8 @@ async def test_help_developer_contact(harness, monkeypatch):
     await h.send(CLIENT, "/start")
     keyboard = [b.text for row in h.fake.calls[-1].reply_markup.keyboard for b in row]
     assert "⚙️ Настройки" in keyboard and "👤 Мои данные" not in keyboard
+    # 01.12: клавиатура сворачивается после нажатия и стала на ряд короче.
+    assert h.fake.calls[-1].reply_markup.one_time_keyboard and "✉️ Написать шефу" not in keyboard
     await h.send(CLIENT, "/help")
     assert h.fake.calls[-1].reply_markup is None  # контакт не задан — кнопки нет
     await h.send(CLIENT, "⚙️ Настройки")
