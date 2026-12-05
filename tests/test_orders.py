@@ -10,7 +10,7 @@ import pytest
 
 from culinary_bot.db.models import IssueStatus, OrderStatus
 from culinary_bot.services import ServiceError, cart, issues, orders
-from culinary_bot.services.customers import normalize_phone
+from culinary_bot.services.customers import clean_phone, name_looks_wrong, phone_looks_wrong
 from culinary_bot.services.money import format_price, parse_price
 from tests.conftest import make_customer
 
@@ -168,15 +168,25 @@ def test_format_price():
     assert format_price(1050) == "10.50 €"
 
 
-@pytest.mark.parametrize("bad", ["abc", "12", "+7 (999) abc-12-34"])
-def test_bad_phone(bad):
+@pytest.mark.parametrize("bad", ["abc", "12", "+7 (999) abc-12-34", "1234567"])
+def test_phone_looks_wrong(bad):
+    assert phone_looks_wrong(bad)
+
+
+@pytest.mark.parametrize("good", ["557692377", "+995 (557) 69-23-77", "+382 55 555 555"])
+def test_phone_looks_ok(good):
+    assert not phone_looks_wrong(good)
+
+
+def test_clean_phone_and_name():
+    assert clean_phone(" 557692377 ") == "557692377"
     with pytest.raises(ServiceError):
-        normalize_phone(bad)
-
-
-def test_good_phone():
-    assert normalize_phone(" 557692377 ") == "557692377"
-    assert normalize_phone("+995 (557) 69-23-77") == "+995 (557) 69-23-77"
+        clean_phone("   ")
+    with pytest.raises(ServiceError):
+        clean_phone("1" * 40)
+    assert not name_looks_wrong("Наталья")
+    assert name_looks_wrong("Ирина +38268570910")
+    assert name_looks_wrong("Ирина Глициновна Тиватская")
 
 
 async def test_edit_in_place_and_change_lines(session, open_issue):

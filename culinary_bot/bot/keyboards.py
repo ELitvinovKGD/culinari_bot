@@ -28,13 +28,16 @@ from culinary_bot.bot.callbacks import (
     AdminsCb,
     AOrderCb,
     CardCb,
+    ChatOrderCb,
     CheckoutCb,
+    ChefMsgCb,
     DeleteMeCb,
     DishCb,
     ExtraCb,
     FieldCb,
     IssueCb,
     ItemCb,
+    LavkaCb,
     LeftCb,
     ListCb,
     MyOrderCb,
@@ -45,7 +48,7 @@ from culinary_bot.bot.callbacks import (
     SetupCb,
     StockCb,
 )
-from culinary_bot.db.models import Admin, Dish, Issue, IssueItem, IssueKind, IssueStatus, Order, OrderStatus, Recipient
+from culinary_bot.db.models import Admin, DeliveryType, Dish, Issue, IssueItem, IssueKind, IssueStatus, Order, OrderStatus, Recipient
 from culinary_bot.services.money import format_price
 
 # ---------------------------------------------------------------------------
@@ -171,14 +174,15 @@ def card(
     «Далее» на стрелке не пишем: его путали с «оформить».
     """
     kb = InlineKeyboardBuilder()
+    iid = item.issue_id  # лавка карточки — в каждую кнопку (см. CardCb.issue_id)
     middle = f"Добавить: {qty}" if in_order else texts.portions(qty)
-    kb.button(text="−", callback_data=CardCb(action="minus", index=index, item_id=item.id))
+    kb.button(text="−", callback_data=CardCb(action="minus", index=index, item_id=item.id, issue_id=iid))
     kb.button(text=middle, callback_data=CardCb(action="noop", index=index))
-    kb.button(text="+", callback_data=CardCb(action="plus", index=index, item_id=item.id))
+    kb.button(text="+", callback_data=CardCb(action="plus", index=index, item_id=item.id, issue_id=iid))
     # Карусель закольцована: с последней карточки «След.» ведёт на первую.
-    kb.button(text="◀ Пред.", callback_data=CardCb(action="show", index=(index - 1) % total))
+    kb.button(text="◀ Пред.", callback_data=CardCb(action="show", index=(index - 1) % total, issue_id=iid))
     kb.button(text=f"{index + 1} из {total}", callback_data=CardCb(action="noop", index=index))
-    kb.button(text="След. ▶", callback_data=CardCb(action="show", index=(index + 1) % total))
+    kb.button(text="След. ▶", callback_data=CardCb(action="show", index=(index + 1) % total, issue_id=iid))
     sizes = [3, 3]
     if item.composition:
         kb.button(text="📋 Состав", callback_data=CardCb(action="comp", index=index, item_id=item.id))
@@ -194,6 +198,26 @@ def card(
         kb.button(text="🧺 Ещё вне лавки →", callback_data=StockCb(action="open"))
         sizes.append(1)
     kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def choose_lavka(lavkas: list[Issue]) -> InlineKeyboardMarkup:
+    """Выбор лавки (их на приёме несколько): обычная первой, особые ниже со ⭐."""
+    kb = InlineKeyboardBuilder()
+    for lavka in lavkas:
+        mark = "⭐ " if lavka.is_special else ""
+        kb.button(text=f"{mark}{lavka.title}", callback_data=LavkaCb(issue_id=lavka.id))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def chat_choose_lavka(lavkas: list[Issue]) -> InlineKeyboardMarkup:
+    """В группе: «К какой лавке заказ?» — кнопки с названиями лавок."""
+    kb = InlineKeyboardBuilder()
+    for lavka in lavkas:
+        mark = "⭐ " if lavka.is_special else ""
+        kb.button(text=f"{mark}{lavka.title}", callback_data=ChatOrderCb(issue_id=lavka.id))
+    kb.adjust(1)
     return kb.as_markup()
 
 
@@ -220,6 +244,7 @@ def list_view(
     Больше 12 блюд — страницами (bot/paging.py).
     """
     in_order = in_order or {}
+    iid = items[0].issue_id if items else 0  # лавка списка (см. ListCb.issue_id)
     shown, page, pages = paging.page_of(items, page, paging.CLIENT_LIST_PAGE)
     kb = InlineKeyboardBuilder()
     for item in shown:
@@ -229,20 +254,20 @@ def list_view(
         kb.row(
             InlineKeyboardButton(
                 text=f"{item.position:02d} {name} · {format_price(item.price_cents)}{already}",
-                callback_data=ListCb(action="card", item_id=item.id, page=page).pack(),
+                callback_data=ListCb(action="card", item_id=item.id, page=page, issue_id=iid).pack(),
             )
         )
         kb.row(
-            InlineKeyboardButton(text="−", callback_data=ListCb(action="minus", item_id=item.id, page=page).pack()),
+            InlineKeyboardButton(text="−", callback_data=ListCb(action="minus", item_id=item.id, page=page, issue_id=iid).pack()),
             InlineKeyboardButton(text=str(qty.get(item.id, 0)), callback_data=ListCb(action="noop").pack()),
-            InlineKeyboardButton(text="+", callback_data=ListCb(action="plus", item_id=item.id, page=page).pack()),
+            InlineKeyboardButton(text="+", callback_data=ListCb(action="plus", item_id=item.id, page=page, issue_id=iid).pack()),
         )
-    nav = nav_row(page, pages, lambda p: ListCb(action="page", page=p))
+    nav = nav_row(page, pages, lambda p: ListCb(action="page", page=p, issue_id=iid))
     if nav:
         kb.row(*nav)
     # Раньше было «Дальше →» — клиент принял это за «следующую страницу» и решил,
     # что заказ уже сделан (30.11). Теперь прямо: «Оформить заказ», и зелёная.
-    kb.row(InlineKeyboardButton(text=f"✅ Оформить заказ · {total_text}", callback_data=ListCb(action="next").pack(), style=GO))
+    kb.row(InlineKeyboardButton(text=f"✅ Оформить заказ · {total_text}", callback_data=ListCb(action="next", issue_id=iid).pack(), style=GO))
     if stock_link:
         kb.row(InlineKeyboardButton(text="🧺 Ещё вне лавки →", callback_data=StockCb(action="open").pack()))
     return kb.as_markup()
@@ -397,6 +422,15 @@ def keep_previous(value: str) -> InlineKeyboardMarkup:
     return with_copy(value if not value.startswith("📍") else None, single(f"Оставить: {shown}", "keep"))
 
 
+def check_value() -> InlineKeyboardMarkup:
+    """Мягкая проверка имени/телефона: «✅ Всё верно» (принять как есть) или «✏️ Исправить»."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ Всё верно", callback_data=CheckoutCb(action="val_ok"))
+    kb.button(text="✏️ Исправить", callback_data=CheckoutCb(action="val_fix"))
+    kb.adjust(2)
+    return kb.as_markup()
+
+
 def note_choice(previous: str | None) -> InlineKeyboardMarkup:
     """«Как найти»: «Оставить: прежнее» (если было) и «Пропустить»."""
     kb = InlineKeyboardBuilder()
@@ -535,7 +569,8 @@ def issues_list(items: list[Issue], archive: bool) -> InlineKeyboardMarkup:
         kb.button(text="➕ Новый выпуск", callback_data=IssueCb(action="new"))
     for issue in items:
         label = texts.ISSUE_STATUS_LABEL[issue.status].split()[0]
-        kb.button(text=f"{label} {issue.title}", callback_data=IssueCb(action="view", issue_id=issue.id))
+        star = "⭐ " if issue.is_special else ""
+        kb.button(text=f"{label} {star}{issue.title}", callback_data=IssueCb(action="view", issue_id=issue.id))
     if archive:
         kb.button(text="← Выпуски", callback_data=AdmCb(section="issues"))
     else:
@@ -570,9 +605,11 @@ def issue(i: Issue) -> InlineKeyboardMarkup:
         add("👁 Предпросмотр", IssueCb(action="preview", issue_id=iid))
         sizes.append(1)
     if i.status == IssueStatus.DRAFT:
+        # Пометку меняем только в черновике (см. issues.set_special).
+        add("⭐ Особая: да — сделать обычной" if i.is_special else "⭐ Сделать особой", IssueCb(action="special", issue_id=iid))
         add("🚀 Опубликовать", IssueCb(action="publish", issue_id=iid))
         add("🗑 Удалить черновик", IssueCb(action="delete", issue_id=iid))
-        sizes += [1, 1]
+        sizes += [1, 1, 1]
     if i.status == IssueStatus.OPEN:
         add("🔄 Обновить пост в группе", IssueCb(action="update_post", issue_id=iid))
         sizes.append(1)
@@ -640,7 +677,8 @@ def cart_reminder(issue: Issue) -> InlineKeyboardMarkup:
     if issue.kind == IssueKind.STOCK:
         cb = StockCb(action="list")
     else:
-        cb = ListCb(action="next")
+        # issue_id — напоминание про конкретную лавку (их может быть несколько).
+        cb = ListCb(action="next", issue_id=issue.id)
     return InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="✅ Оформить заказ", callback_data=cb.pack(), style=GO)]]
     )
@@ -722,9 +760,9 @@ def orders_list(
 
 def admin_order(o: Order) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    if o.username:
-        # Ссылка на личку клиента — шеф пишет сам («готово, завтра привезу»).
-        kb.button(text="✉️ Написать клиенту", url=f"https://t.me/{o.username}")
+    # Всё, что про связь с клиентом и его данные, — за одной кнопкой
+    # (решение от 05.12: чтобы в заказе не стало слишком много кнопок).
+    kb.button(text="👤 Клиент", callback_data=AOrderCb(action="client", order_id=o.id))
     if o.status == OrderStatus.ACCEPTED:
         kb.button(text="🚚 Доставлен", callback_data=AOrderCb(action="delivered", order_id=o.id))
         kb.button(text="❌ Отменить", callback_data=AOrderCb(action="cancel", order_id=o.id))
@@ -735,6 +773,73 @@ def admin_order(o: Order) -> InlineKeyboardMarkup:
             kb.button(text=f"🗑 {it.name} × {it.quantity}", callback_data=AOrderCb(action="del_extra", order_id=o.id, extra_id=it.id))
     kb.button(text="← Заказы", callback_data=IssueCb(action="orders", issue_id=o.issue_id))
     kb.adjust(1)
+    return kb.as_markup()
+
+
+def client_chat_url(o: Order) -> str:
+    """
+    Ссылка на чат с клиентом.
+
+    Есть ник → https://t.me/ник, работает всегда. Ника нет → tg://user?id=…:
+    Telegram откроет профиль по внутреннему номеру аккаунта, но только если
+    это разрешают настройки приватности клиента. Сам номер шефу не виден —
+    он спрятан внутри кнопки.
+    """
+    if o.username:
+        return f"https://t.me/{o.username}"
+    return f"tg://user?id={o.customer.tg_id}"
+
+
+def admin_client(o: Order, chat_url: str | None) -> InlineKeyboardMarkup:
+    """
+    Меню «👤 Клиент» в заказе у шефа.
+
+    chat_url=None — кнопку «💬 Написать клиенту» не показываем: Telegram
+    отказал в ссылке (скрытый аккаунт). Остальные кнопки работают всегда,
+    потому что идут через бота, а клиенту бот писать может — он нажимал «Старт».
+    """
+    kb = InlineKeyboardBuilder()
+    if chat_url:
+        kb.button(text="💬 Написать клиенту", url=chat_url)
+    kb.button(text="✉️ Написать через бота", callback_data=AOrderCb(action="msg", order_id=o.id))
+    kb.button(text="📞 Попросить связаться", callback_data=AOrderCb(action="ask_contact", order_id=o.id))
+    kb.button(text="✏️ Исправить данные", callback_data=AOrderCb(action="fix", order_id=o.id))
+    kb.button(text="← Назад", callback_data=AOrderCb(action="back", order_id=o.id))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def admin_fix_fields(o: Order) -> InlineKeyboardMarkup:
+    """«✏️ Исправить данные»: что именно. Адрес — только у доставки."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Имя", callback_data=AOrderCb(action="fix_field", order_id=o.id, field="name"))
+    kb.button(text="Телефон", callback_data=AOrderCb(action="fix_field", order_id=o.id, field="phone"))
+    if o.delivery_type == DeliveryType.DELIVERY:
+        kb.button(text="Адрес", callback_data=AOrderCb(action="fix_field", order_id=o.id, field="address"))
+    kb.button(text="← Назад", callback_data=AOrderCb(action="client", order_id=o.id))
+    kb.adjust(3, 1)
+    return kb.as_markup()
+
+
+def client_reply_to_chef(order_id: int, chef_url: str | None = None) -> InlineKeyboardMarkup:
+    """
+    Под сообщением от шефа у клиента: «↩️ Ответить» (через бота) и,
+    если шеф указал свой контакт, «✉️ Написать шефу» (прямо в личку).
+    """
+    kb = InlineKeyboardBuilder()
+    if chef_url:
+        kb.button(text=texts.BTN_WRITE_CHEF, url=chef_url)
+    kb.button(text="↩️ Ответить через бота", callback_data=ChefMsgCb(action="reply", order_id=order_id))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def admin_client_reply(order_id: int) -> InlineKeyboardMarkup:
+    """Шефу под ответом клиента: ответить ещё раз или открыть заказ."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✉️ Ответить", callback_data=AOrderCb(action="msg", order_id=order_id))
+    kb.button(text="Открыть заказ", callback_data=AOrderCb(action="view", order_id=order_id))
+    kb.adjust(2)
     return kb.as_markup()
 
 

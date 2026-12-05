@@ -39,6 +39,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.sql.expression import false as sa_false
 
 from culinary_bot.db.base import Base
 
@@ -141,6 +142,11 @@ class Customer(Base):
     # Когда клиент первый раз увидел инструкцию «Как заказать» (решение от 01.12).
     # Пусто — ещё не видел: покажем перед первым меню.
     guide_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Какую лавку клиент сейчас смотрит (решение от 05.12: лавок на приёме может
+    # быть несколько — обычная и особые). Кнопки корзины и оформления работают
+    # с этой лавкой. Без внешнего ключа: лавку-черновик могут удалить, а
+    # устаревшее значение бот просто проигнорирует (лавка уже не открыта).
+    current_issue_id: Mapped[int | None] = mapped_column(Integer)
 
     # Видел ли клиент уведомление о личных данных (показываем один раз).
     privacy_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -283,6 +289,10 @@ class Issue(Base):
     footer: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default=IssueStatus.DRAFT, index=True)
     kind: Mapped[str] = mapped_column(String(16), default=IssueKind.LAVKA, server_default=IssueKind.LAVKA, index=True)
+    # Особая лавка (решение от 05.12): например новогодняя — висит на приёме
+    # долго, параллельно с обычными недельными. Особых может быть открыто
+    # сколько угодно, обычная — одна. Блюда вне лавки к особой не прикрепляются.
+    is_special: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
 
     # Последнее объявление выдачи («📣 Объявить выдачу»): текст для клиентов
     # с доставкой и отдельный — для самовывоза.

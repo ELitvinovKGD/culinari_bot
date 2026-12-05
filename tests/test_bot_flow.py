@@ -57,6 +57,7 @@ class FakeSession(BaseSession):
         self.calls: list[TelegramMethod] = []
         # id сообщений-фото: у них нет текста, и Telegram не даёт делать им edit_text.
         self.photo_message_ids: set[int] = set()
+        self.block_user_links = False
 
     async def make_request(self, bot, method, timeout=None):
         self.calls.append(method)
@@ -67,6 +68,11 @@ class FakeSession(BaseSession):
             buttons = sum(len(row) for row in markup.inline_keyboard)
             if buttons > 100:
                 raise TelegramBadRequest(method=method, message=f"Bad Request: reply markup is too long ({buttons})")
+        # Скрытый аккаунт: Telegram не пускает кнопку-ссылку tg://user?id=…
+        # (BUTTON_USER_PRIVACY_RESTRICTED). Включается в тесте флагом.
+        if self.block_user_links and markup is not None and hasattr(markup, "inline_keyboard"):
+            if any((b.url or "").startswith("tg://user") for row in markup.inline_keyboard for b in row):
+                raise TelegramBadRequest(method=method, message="Bad Request: BUTTON_USER_PRIVACY_RESTRICTED")
         # Ведём себя как настоящий Telegram: edit_text у фото — ошибка.
         if isinstance(method, EditMessageText) and method.message_id in self.photo_message_ids:
             raise TelegramBadRequest(method=method, message="Bad Request: there is no text in the message to edit")
@@ -104,9 +110,12 @@ class FakeSession(BaseSession):
         return out
 
 
-def fake_message(chat_id, text: str = "", user_id: int | None = None, photo: bool = False) -> Message:
+def fake_message(
+    chat_id, text: str = "", user_id: int | None = None, photo: bool = False, reply_to: Message | None = None
+) -> Message:
     chat_type = "supergroup" if chat_id and int(chat_id) < 0 else "private"
     return Message(
+        reply_to_message=reply_to,
         message_id=next(_ids),
         date=datetime.now(timezone.utc),
         chat=Chat(id=int(chat_id), type=chat_type),
@@ -123,9 +132,16 @@ class Harness:
     def __init__(self, dp: Dispatcher, bot: Bot, fake: FakeSession) -> None:
         self.dp, self.bot, self.fake = dp, bot, fake
 
-    async def send(self, user_id: int, text: str, chat_id: int | None = None) -> None:
-        msg = fake_message(chat_id or user_id, text, user_id)
+    async def send(self, user_id: int, text: str, chat_id: int | None = None, reply_to_id: int | None = None) -> Message:
+        """Сообщение от пользователя. reply_to_id — ответ на сообщение с этим id (например, на пост лавки)."""
+        reply_to = None
+        if reply_to_id is not None:
+            reply_to = Message(
+                message_id=reply_to_id, date=datetime.now(timezone.utc), chat=Chat(id=int(chat_id or user_id), type="supergroup")
+            )
+        msg = fake_message(chat_id or user_id, text, user_id, reply_to=reply_to)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+        return msg
 
     async def send_photo(self, user_id: int, caption: str = "", chat_id: int | None = None) -> None:
         """Прислать фото (например, скрин для инструкции)."""
@@ -157,7 +173,10 @@ class Harness:
 
 
 @pytest.fixture
-async def harness(session):
+async def harness(session, monkeypatch):
+    from culinary_bot.bot import publisher
+
+    monkeypatch.setattr(publisher, "AUTO_DELETE", False)
     engine = session.bind
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
@@ -1268,6 +1287,264 @@ async def test_package_01_12(harness):
     await h.send(OWNER, "Котлетки на сковородке, ещё можно успеть 🔥\n#заказ", chat_id=GROUP)
     reply = h.fake.calls[-1]
     assert reply.chat_id == GROUP and (reply.reply_parameters is not None or getattr(reply, "reply_to_message_id", None))
-    assert reply.reply_markup.inline_keyboard[0][0].url.endswith("start=menu")
+    # Лавка на приёме одна — кнопка сразу в её меню (с 05.12: start=menu_<id>).
+    assert "start=menu" in reply.reply_markup.inline_keyboard[0][0].url
     await h.send(OWNER, "Капуста готова #вналичии", chat_id=GROUP)
     assert h.fake.calls[-1].reply_markup.inline_keyboard[0][0].url.endswith("start=stock")
+
+
+def last_screen(h):
+    """Последнее сообщение с кнопками (после него обычно идёт answerCallbackQuery без текста)."""
+    return [c for c in h.fake.calls if getattr(c, "reply_markup", None) is not None][-1]
+
+
+async def test_package_05_12_contacts(harness):
+    """
+    05.12: меню «👤 Клиент» у шефа (ссылка на чат, если Telegram её пускает;
+    сообщение через бота и ответ клиента; «Попросить связаться»; исправление
+    данных) и мягкие проверки имени и телефона у клиента.
+    """
+    from culinary_bot.bot.callbacks import AOrderCb, ChefMsgCb, ProfileCb
+    from culinary_bot.services import cart as cart_service
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import customers as customer_service
+    from culinary_bot.services import issues as issue_service
+    from culinary_bot.services import orders as order_service
+
+    h = harness
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Уха Донская", price_cents=1000)
+        lavka = await issue_service.create_draft(s, "Лавка")
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.open_issue(s, lavka)
+        # Клиентка без ника вписала в имя сразу всё.
+        nata = await customer_service.get_or_create(s, CLIENT, None)
+        customer_service.save_contact(
+            nata, name="Ирина +38268570910 Тиват", phone="68570910", delivery_type="delivery", address="Тиват"
+        )
+        nata.privacy_accepted = True
+        await cart_service.change_quantity(s, nata, lavka.items[0], +2)
+        order = await order_service.place_order(s, nata, lavka, comment=None)
+        await s.commit()
+        order_id = order.id
+
+    # Карточка заказа: без ника — подсказка, вместо ссылки одна кнопка «👤 Клиент».
+    await h.click(OWNER, AOrderCb(action="view", order_id=order_id))
+    card = last_screen(h)
+    assert "Ника нет" in card.text
+    labels = [b.text for row in card.reply_markup.inline_keyboard for b in row]
+    assert "👤 Клиент" in labels and "✉️ Написать клиенту" not in labels
+
+    # Telegram пускает ссылку по ID — кнопка «💬» есть.
+    await h.click(OWNER, AOrderCb(action="client", order_id=order_id))
+    menu = last_screen(h)
+    urls = [b.url for row in menu.reply_markup.inline_keyboard for b in row if b.url]
+    assert urls == [f"tg://user?id={CLIENT}"]
+    # Скрытый аккаунт — бот тихо показывает меню без «💬».
+    h.fake.block_user_links = True
+    await h.click(OWNER, AOrderCb(action="client", order_id=order_id))
+    menu = last_screen(h)
+    assert "аккаунт скрыт" in menu.text
+    assert not [b for row in menu.reply_markup.inline_keyboard for b in row if b.url]
+
+    # Сообщение через бота: клиенту — с составом заказа и кнопкой «Ответить».
+    await h.click(OWNER, AOrderCb(action="msg", order_id=order_id))
+    await h.send(OWNER, "Добрый день, напишите мне в личку")
+    to_client = [c for c in h.fake.calls if getattr(c, "chat_id", None) == CLIENT][-1]
+    assert "Сообщение от шефа" in to_client.text and "Уха Донская ×2" in to_client.text
+    assert "Отправлено" in h.fake.texts()[-1]
+
+    # Клиент отвечает — шефу приходит ответ с кнопкой «Ответить».
+    await h.click(CLIENT, ChefMsgCb(action="reply", order_id=order_id))
+    await h.send(CLIENT, "Мой номер +382 68 570 910")
+    to_chef = [c for c in h.fake.calls if getattr(c, "chat_id", None) == OWNER][-1]
+    assert "Ответ клиента" in to_chef.text and "+382 68 570 910" in to_chef.text
+    assert to_chef.reply_markup.inline_keyboard[0][0].text == "✉️ Ответить"
+    # Чужой заказ — нельзя.
+    await h.click(3, ChefMsgCb(action="reply", order_id=order_id))
+    assert any("не ваш" in (getattr(c, "text", "") or "") for c in h.fake.calls[-2:])
+
+    # «Попросить связаться» — готовый текст клиенту.
+    await h.click(OWNER, AOrderCb(action="ask_contact", order_id=order_id))
+    to_client = [c for c in h.fake.calls if getattr(c, "chat_id", None) == CLIENT][-1]
+    assert "не может с вами связаться" in to_client.text and "Уха Донская ×2" in to_client.text
+
+    # Исправить имя: в заказе и в профиле.
+    await h.click(OWNER, AOrderCb(action="fix_field", order_id=order_id, field="name"))
+    await h.send(OWNER, "Ирина")
+    assert any("Исправлено" in t for t in h.fake.texts()[-3:])
+    async with h.maker() as s:
+        order = await s.get(Order, order_id)
+        assert order.name == "Ирина" and order.customer.name == "Ирина"
+
+    # Клиент меняет данные: длинное имя — «Всё верно / Исправить», вводить второй раз не нужно.
+    await h.click(CLIENT, ProfileCb(action="edit"))
+    await h.send(CLIENT, "Ирина Глициновна Тиват 89")
+    assert "не только имя" in h.fake.texts()[-1]
+    await h.click(CLIENT, CheckoutCb(action="val_ok"))
+    assert "+382 55 555 555" in h.fake.texts()[-1]
+    # Короткий номер — переспрашиваем; «Исправить» — пишем заново.
+    await h.send(CLIENT, "12345")
+    assert "ошибка" in h.fake.texts()[-1]
+    await h.click(CLIENT, CheckoutCb(action="val_fix"))
+    assert "ещё раз" in h.fake.texts()[-1]
+    await h.send(CLIENT, "+382 68 570 910")
+    assert "ошибка" not in h.fake.texts()[-1]
+
+
+async def test_package_05_12_special_lavka(harness):
+    """
+    05.12: особая лавка на приёме вместе с обычной: выбор лавки в меню,
+    кнопка под постом ведёт в свою лавку, корзины раздельные, оформление
+    идёт в выбранную лавку, блюда вне лавки к особой не прикрепляются.
+    """
+    from culinary_bot.bot.callbacks import LavkaCb
+    from culinary_bot.services import ServiceError
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import customers as customer_service
+    from culinary_bot.services import issues as issue_service
+    from culinary_bot.services import orders as order_service
+
+    h = harness
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Суп", price_cents=1000)
+        duck = await catalog_service.create_dish(s, name="Утка", price_cents=3000)
+        week = await issue_service.create_draft(s, "Недельная")
+        await issue_service.add_dish_to_issue(s, week, soup)
+        await issue_service.open_issue(s, week)
+        ny = await issue_service.create_draft(s, "Новогодняя")
+        await issue_service.add_dish_to_issue(s, ny, duck)
+        # Вторая обычная — нельзя; особая — можно.
+        with pytest.raises(ServiceError):
+            await issue_service.open_issue(s, ny)
+        issue_service.set_special(ny, True)
+        await issue_service.open_issue(s, ny)
+        with pytest.raises(ServiceError):
+            issue_service.set_special(ny, False)  # уже не черновик
+        eva = await customer_service.get_or_create(s, CLIENT, "eva")
+        customer_service.save_contact(eva, name="Ева", phone="+382 67 111 222", delivery_type="pickup", address=None)
+        eva.privacy_accepted = True
+        eva.guide_seen_at = datetime.now(timezone.utc)
+        await s.commit()
+        week_id, ny_id, duck_item = week.id, ny.id, ny.items[0].id
+
+    # «🍽 Меню» — сначала выбор лавки, обычная первой.
+    await h.send(CLIENT, "🍽 Меню лавки")
+    chooser = last_screen(h)
+    assert "несколько лавок" in chooser.text
+    assert [row[0].text for row in chooser.reply_markup.inline_keyboard] == ["Недельная", "⭐ Новогодняя"]
+
+    # Выбрал новогоднюю — её меню; +1 утка, оформление идёт в неё.
+    await h.click(CLIENT, LavkaCb(issue_id=ny_id))
+    assert "Утка" in (last_screen(h).text or last_screen(h).caption)
+    await h.click(CLIENT, CardCb(action="plus", index=0, item_id=duck_item, issue_id=ny_id))
+    await h.click(CLIENT, ListCb(action="next", issue_id=ny_id))
+    await h.click(CLIENT, CheckoutCb(action="confirm"))
+    await h.click(CLIENT, CheckoutCb(action="data_ok"))
+    await h.click(CLIENT, CheckoutCb(action="skip"))
+    async with h.maker() as s:
+        orders = list(await s.scalars(select(Order)))
+        assert [o.issue_id for o in orders] == [ny_id]
+        # Блюда вне лавки к особой лавке не прикрепляются.
+        eva = await customer_service.get_or_create(s, CLIENT, "eva")
+        assert await order_service.attachable_orders(s, eva) == []
+
+    # Кнопка под постом недельной ведёт сразу в её меню, без вопроса.
+    await h.send(CLIENT, f"/start menu_{week_id}")
+    assert "Суп" in (last_screen(h).text or last_screen(h).caption)
+
+
+async def test_package_05_12_chat_order(harness):
+    """
+    05.12: заказ сообщением в группе. Знакомый клиент — заказ сразу (👍 и личка),
+    новый — кнопка в бота с собранной корзиной, ошибки — «не понял»,
+    обычная переписка — тишина, несколько лавок — вопрос «К какой лавке?».
+    """
+    from aiogram.methods import SetMessageReaction
+
+    from culinary_bot.bot.callbacks import ChatOrderCb
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import customers as customer_service
+    from culinary_bot.services import issues as issue_service
+
+    h = harness
+    await h.send(OWNER, "/connect", chat_id=GROUP)
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Суп", price_cents=1000)
+        pie = await catalog_service.create_dish(s, name="Пирог", price_cents=1400)
+        lavka = await issue_service.create_draft(s, "Недельная")
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.add_dish_to_issue(s, lavka, pie)
+        await issue_service.open_issue(s, lavka)
+        lavka.group_text_message_id = 777  # пост лавки в группе
+        eva = await customer_service.get_or_create(s, CLIENT, "eva")
+        customer_service.save_contact(eva, name="Ева", phone="+382 67 111 222", delivery_type="pickup", address=None)
+        eva.privacy_accepted = True
+        await s.commit()
+        lavka_id = lavka.id
+
+    # Обычная переписка без ответа на пост — бот молчит.
+    calls = len(h.fake.calls)
+    await h.send(CLIENT, "приеду в 5-6 вечера", chat_id=GROUP)
+    await h.send(CLIENT, "3", chat_id=GROUP)
+    assert len(h.fake.calls) == calls
+
+    # Ответом на пост — «не понял», если цифры есть, а пар нет.
+    await h.send(CLIENT, "уха 2", chat_id=GROUP, reply_to_id=777)
+    assert "Не понял заказ" in h.fake.texts()[-1]
+    # Нет такого номера — тоже «не понял».
+    await h.send(CLIENT, "7-2", chat_id=GROUP)
+    assert "Не понял заказ" in h.fake.texts()[-1]
+
+    # Знакомый клиент, каждая пара с новой строки — заказ сразу.
+    await h.send(CLIENT, "1-2\n2-1 пожалуйста", chat_id=GROUP)
+    assert any(isinstance(c, SetMessageReaction) for c in h.fake.calls)
+    to_client = [c for c in h.fake.calls if getattr(c, "chat_id", None) == CLIENT][-1]
+    assert "Суп" in to_client.text and "Пирог" in to_client.text
+    async with h.maker() as s:
+        order = (await s.scalars(select(Order))).one()
+        assert {i.name: i.quantity for i in order.items} == {"Суп": 2, "Пирог": 1}
+    # Ответом на пост — остальной текст уходит в комментарий (это добавка к заказу).
+    await h.send(CLIENT, "ещё 1-1 без лука", chat_id=GROUP, reply_to_id=777)
+    async with h.maker() as s:
+        orders = list(await s.scalars(select(Order).order_by(Order.id)))
+        assert len(orders) == 2 and orders[1].comment == "без лука"
+
+    # Новый клиент — кнопка в бота, корзина уже собрана.
+    await h.send(5, "2-3", chat_id=GROUP)
+    reply = last_screen(h)
+    assert reply.chat_id == GROUP and reply.reply_markup.inline_keyboard[0][0].url.endswith(f"start=cart_{lavka_id}")
+    await h.send(5, f"/start cart_{lavka_id}")
+    labels = [b.text for row in last_screen(h).reply_markup.inline_keyboard for b in row]
+    assert "3" in labels and any("Оформить заказ" in t for t in labels)
+
+    # Две лавки и сообщение не ответом на пост — «К какой лавке заказ?»; нажать может только автор.
+    async with h.maker() as s:
+        duck = await catalog_service.create_dish(s, name="Утка", price_cents=3000)
+        ny = await issue_service.create_draft(s, "Новогодняя")
+        await issue_service.add_dish_to_issue(s, ny, duck)
+        issue_service.set_special(ny, True)
+        await issue_service.open_issue(s, ny)
+        await s.commit()
+        ny_id = ny.id
+    msg = await h.send(CLIENT, "1-1", chat_id=GROUP)
+    question = last_screen(h)
+    assert "К какой лавке" in question.text
+    assert [row[0].text for row in question.reply_markup.inline_keyboard] == ["Недельная", "⭐ Новогодняя"]
+
+    async def press(user_id):
+        q = fake_message(GROUP, "К какой лавке заказ?", reply_to=msg)
+        cb = CallbackQuery(
+            id=str(next(_ids)),
+            from_user=User(id=user_id, is_bot=False, first_name="X"),
+            chat_instance="ci",
+            message=q,
+            data=ChatOrderCb(issue_id=ny_id).pack(),
+        )
+        await h.dp.feed_update(h.bot, Update(update_id=next(_ids), callback_query=cb))
+
+    await press(5)
+    assert any("для автора" in (getattr(c, "text", "") or "") for c in h.fake.calls[-2:])
+    await press(CLIENT)
+    async with h.maker() as s:
+        assert [o.issue_id for o in await s.scalars(select(Order).order_by(Order.id))][-1] == ny_id

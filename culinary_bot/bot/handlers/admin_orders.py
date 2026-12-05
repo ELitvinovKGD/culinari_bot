@@ -1,8 +1,18 @@
 """
-Заказ в админке: просмотр, «доставлен», отмена шефом, позиции от шефа (А6).
+Заказ в админке: просмотр, «доставлен», отмена шефом, позиции от шефа (А6),
+меню «👤 Клиент» — связь с клиентом и исправление его данных (решение от 05.12).
+
+Зачем меню «Клиент»: у части людей в Telegram нет ника и скрыт телефон,
+шеф не может их найти. Но каждый, кто заказывал, нажимал «Старт» в боте,
+значит бот может написать ему всегда. Поэтому кроме прямой ссылки на чат
+(которая работает не у всех) есть два пути «через бота»:
+    ✉️ Написать через бота — шеф пишет текст, бот пересылает клиенту,
+       ответ клиента бот присылает шефу (bot/handlers/client_relay.py);
+    📞 Попросить связаться — готовая просьба клиенту написать шефу самому.
 """
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -15,9 +25,21 @@ from culinary_bot.bot.ui import replace_message
 from culinary_bot.db.models import IssueKind, IssueStatus, Order
 from culinary_bot.services import ServiceError
 from culinary_bot.services import orders as order_service
+from culinary_bot.services import settings as settings_service
 from culinary_bot.services.money import parse_price
 
 router = Router(name="admin_orders")
+
+
+class ChefContact(StatesGroup):
+    """
+    Ввод шефа в меню «Клиент»: текст сообщения клиенту или новое значение поля.
+
+    Номер заказа (и поле) ждут в данных FSM: order_id, field.
+    """
+
+    message = State()
+    fix_value = State()
 
 
 class ExtraItem(StatesGroup):
@@ -40,6 +62,45 @@ async def cb_order(callback: CallbackQuery, callback_data: AOrderCb, state: FSMC
 
         if action == "view":
             await send_order(callback.message, order)
+
+        elif action == "back":
+            await replace_message(callback, texts.order_for_admin(order), reply_markup=keyboards.admin_order(order))
+
+        elif action == "client":
+            await show_client_menu(callback, order)
+
+        elif action == "msg":
+            await state.set_state(ChefContact.message)
+            await state.update_data(order_id=order.id)
+            await callback.message.answer(texts.ASK_CHEF_MESSAGE)
+
+        elif action == "ask_contact":
+            summary = await order_service.order_summary(session, order)
+            chef_url = await settings_service.get_chef_contact_url(session)
+            sent = await publisher.send_safe(
+                bot,
+                order.customer.tg_id,
+                texts.contact_request(summary),
+                keyboards.client_reply_to_chef(order.id, chef_url),
+            )
+            # show_alert — всплывающее окно: шеф точно увидит, ушло или нет.
+            await callback.answer(texts.MESSAGE_SENT if sent else texts.MESSAGE_NOT_SENT, show_alert=True)
+            return
+
+        elif action == "fix":
+            await callback.message.edit_reply_markup(reply_markup=keyboards.admin_fix_fields(order))
+
+        elif action == "fix_field":
+            field = callback_data.field
+            if field not in order_service.CONTACT_FIELDS:
+                raise ServiceError("Неизвестное поле.")
+            await state.set_state(ChefContact.fix_value)
+            await state.update_data(order_id=order.id, field=field)
+            current = getattr(order, field)
+            await callback.message.answer(
+                texts.ask_fix_field(field) + texts.current_value_hint(current),
+                reply_markup=keyboards.with_copy(current),
+            )
 
         elif action == "delivered":
             order_service.mark_delivered(order)
@@ -86,12 +147,82 @@ async def cb_order(callback: CallbackQuery, callback_data: AOrderCb, state: FSMC
     await callback.answer()
 
 
+async def show_client_menu(callback: CallbackQuery, order: Order) -> None:
+    """
+    Показать меню «👤 Клиент» на месте карточки заказа.
+
+    Ссылка без ника (tg://user?id=…) работает не у всех: если клиент
+    запретил это в настройках приватности, Telegram отказывается даже
+    отправлять сообщение с такой кнопкой (ошибка BUTTON_USER_PRIVACY_RESTRICTED).
+    Поэтому пробуем с кнопкой, а при отказе — показываем меню без неё.
+    Шеф ошибки не видит: просто кнопки «💬» нет, а текст подсказывает,
+    что писать надо через бота.
+    """
+    url = keyboards.client_chat_url(order)
+    try:
+        await replace_message(
+            callback, texts.admin_client_text(order, has_link=True), reply_markup=keyboards.admin_client(order, url)
+        )
+    except TelegramBadRequest:
+        await replace_message(
+            callback, texts.admin_client_text(order, has_link=False), reply_markup=keyboards.admin_client(order, None)
+        )
+
+
+@router.message(F.text == "/cancel", ChefContact.message)
+@router.message(F.text == "/cancel", ChefContact.fix_value)
 @router.message(F.text == "/cancel", ExtraItem.name)
 @router.message(F.text == "/cancel", ExtraItem.quantity)
 @router.message(F.text == "/cancel", ExtraItem.price)
 async def on_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("Отменено.")
+
+
+@router.message(ChefContact.message, F.text)
+async def on_chef_message(message: Message, state: FSMContext, session: AsyncSession, bot: Bot) -> None:
+    """Шеф написал сообщение клиенту — пересылаем от бота с кнопкой «Ответить»."""
+    data = await state.get_data()
+    await state.clear()
+    try:
+        order = await order_service.get_order(session, data["order_id"])
+    except ServiceError as error:
+        await message.answer(str(error))
+        return
+    summary = await order_service.order_summary(session, order)
+    chef_url = await settings_service.get_chef_contact_url(session)
+    # Текст шефа экранируется в texts.chef_message (esc): если в нём будут
+    # символы < или &, они не сломают HTML-разметку сообщения.
+    sent = await publisher.send_safe(
+        bot,
+        order.customer.tg_id,
+        texts.chef_message(summary, message.text[:3500]),
+        keyboards.client_reply_to_chef(order.id, chef_url),
+    )
+    await message.answer(texts.MESSAGE_SENT if sent else texts.MESSAGE_NOT_SENT)
+
+
+@router.message(ChefContact.fix_value, F.text)
+async def on_fix_value(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    """Шеф прислал исправленное имя/телефон/адрес — правим заказ и профиль."""
+    data = await state.get_data()
+    try:
+        order = await order_service.get_order(session, data["order_id"])
+        await order_service.update_contact(session, order, data["field"], message.text)
+    except ServiceError as error:
+        # Остаёмся на шаге — шеф может прислать другое значение или /cancel.
+        await message.answer(str(error))
+        return
+    await state.clear()
+    await message.answer(texts.FIX_SAVED)
+    await send_order(message, order)
+
+
+@router.message(ChefContact.message)
+@router.message(ChefContact.fix_value)
+async def on_not_text(message: Message) -> None:
+    """Прислали фото, стикер и т.п. — переслать можно только текст."""
+    await message.answer(texts.ONLY_TEXT)
 
 
 @router.message(ExtraItem.name, F.text)

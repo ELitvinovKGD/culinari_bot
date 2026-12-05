@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from culinary_bot import texts
 from culinary_bot.bot import jobs, keyboards
 from culinary_bot.bot.callbacks import CheckoutCb
-from culinary_bot.bot.handlers import client_orders
+from culinary_bot.bot.handlers import client_menu, client_orders
 from culinary_bot.db.models import Customer, DeliveryType, IssueKind, PayerType
 from culinary_bot.services import ServiceError, geocode
 from culinary_bot.services import customers as customer_service
@@ -179,7 +179,24 @@ async def start_contact_input(
     await state.set_state(Checkout.name)
     await state.update_data(editing=editing, mode=mode)
     kb = keyboards.keep_previous(customer.name) if editing and customer.name else None
-    await message.answer(texts.ASK_NAME, reply_markup=kb)
+    # При оформлении заказа — вступление «заполним пошагово» (решение от 05.12:
+    # клиентка не поняла, что телефон и адрес спросят отдельно, и написала всё в имя).
+    # В «Мои данные» вступление про заказ было бы не к месту.
+    await message.answer(texts.ASK_NAME_FIRST if mode == "own" else texts.ASK_NAME, reply_markup=kb)
+
+
+async def ask_to_check(message: Message, state: FSMContext, value: str, *, is_phone: bool) -> None:
+    """
+    Мягкая проверка: показать введённое и спросить «Всё верно / Исправить».
+
+    Значение ждёт ответа в данных FSM под ключом "pending" — так клиенту
+    не нужно вводить длинное имя второй раз, достаточно нажать «Всё верно».
+    Шаг FSM при этом не меняется: если клиент вместо кнопки просто напишет
+    исправленный вариант, его обработает тот же обработчик шага.
+    """
+    await state.update_data(pending=value)
+    text = texts.check_phone(value) if is_phone else texts.check_name(value)
+    await message.answer(text, reply_markup=keyboards.check_value())
 
 
 @router.message(Checkout.name, F.text)
@@ -188,6 +205,9 @@ async def on_name(message: Message, state: FSMContext, customer: Customer) -> No
     name = message.text.strip()
     if not name or len(name) > 100:
         await message.answer("Введите имя (до 100 символов).")
+        return
+    if customer_service.name_looks_wrong(name):
+        await ask_to_check(message, state, name, is_phone=False)
         return
     await state.update_data(name=name)
     await ask_phone(message, state, customer)
@@ -204,12 +224,51 @@ async def ask_phone(message: Message, state: FSMContext, customer: Customer) -> 
 async def on_phone(message: Message, state: FSMContext, session: AsyncSession, customer: Customer) -> None:
     """Пришёл телефон — проверяем формат."""
     try:
-        phone = customer_service.normalize_phone(message.text)
+        phone = customer_service.clean_phone(message.text)
     except ServiceError as error:
         await message.answer(str(error))
         return  # остаёмся на шаге «телефон» — следующее сообщение снова сюда
+    if customer_service.phone_looks_wrong(phone):
+        await ask_to_check(message, state, phone, is_phone=True)
+        return
     await state.update_data(phone=phone)
     await ask_delivery(message, state, session, customer)
+
+
+@router.callback_query(CheckoutCb.filter(F.action.in_({"val_ok", "val_fix"})))
+async def cb_check_value(
+    callback: CallbackQuery, callback_data: CheckoutCb, state: FSMContext, session: AsyncSession, customer: Customer
+) -> None:
+    """
+    Ответ на мягкую проверку имени или телефона.
+
+    «Всё верно» — берём значение из "pending" и идём дальше, как будто
+    проверка прошла. «Исправить» — просим написать заново (шаг FSM тот же).
+    На каком шаге мы — снова подсказывает состояние FSM.
+    """
+    await callback.message.edit_reply_markup(reply_markup=None)
+    data = await state.get_data()
+    current = await state.get_state()
+    value = data.get("pending")
+    if callback_data.action == "val_fix" or value is None:
+        await callback.message.answer(texts.WRITE_AGAIN)
+        await callback.answer()
+        return
+    await state.update_data(pending=None)
+    if current == Checkout.name.state:
+        await state.update_data(name=value)
+        await ask_phone(callback.message, state, customer)
+    elif current == Checkout.phone.state:
+        await state.update_data(phone=value)
+        await ask_delivery(callback.message, state, session, customer)
+    elif current == Checkout.rec_name.state:
+        await state.update_data(rec_name=value)
+        await state.set_state(Checkout.rec_phone)
+        await callback.message.answer(texts.ASK_REC_PHONE)
+    elif current == Checkout.rec_phone.state:
+        await state.update_data(rec_phone=value)
+        await ask_address(callback.message, state)
+    await callback.answer()
 
 
 async def ask_delivery(message: Message, state: FSMContext, session: AsyncSession, customer: Customer) -> None:
@@ -479,6 +538,9 @@ async def on_rec_name(message: Message, state: FSMContext) -> None:
     if not name or len(name) > 100:
         await message.answer("Введите имя получателя (до 100 символов).")
         return
+    if customer_service.name_looks_wrong(name):
+        await ask_to_check(message, state, name, is_phone=False)
+        return
     await state.update_data(rec_name=name)
     await state.set_state(Checkout.rec_phone)
     await message.answer(texts.ASK_REC_PHONE)
@@ -487,9 +549,12 @@ async def on_rec_name(message: Message, state: FSMContext) -> None:
 @router.message(Checkout.rec_phone, F.text)
 async def on_rec_phone(message: Message, state: FSMContext) -> None:
     try:
-        phone = customer_service.normalize_phone(message.text)
+        phone = customer_service.clean_phone(message.text)
     except ServiceError as error:
         await message.answer(str(error))
+        return
+    if customer_service.phone_looks_wrong(phone):
+        await ask_to_check(message, state, phone, is_phone=True)
         return
     await state.update_data(rec_phone=phone)
     await ask_address(message, state)
@@ -572,7 +637,8 @@ async def place(message: Message, state: FSMContext, session: AsyncSession, cust
         await place_stock(message, session, customer, data, comment)
         return
 
-    issue = await issue_service.get_open_issue(session)
+    # Лавка, которую клиент смотрел (их на приёме может быть несколько, решение от 05.12).
+    issue = await client_menu.current_issue_or_none(session, customer)
     if issue is None:
         await message.answer(texts.ISSUE_CLOSED)
         return
@@ -679,6 +745,10 @@ async def offer_stock(message: Message, session: AsyncSession, issue) -> None:
     После заказа из лавки предложить «🧺 Ещё у шефа в наличии» — только если
     есть блюда вне лавки, которых нет в самой лавке (например, наливка).
     """
+    if getattr(issue, "is_special", False):
+        # Особая лавка развозится нескоро — готовую еду к ней не предлагаем
+        # (решение от 05.12: блюда вне лавки заказывают отдельно).
+        return
     stock = await issue_service.find_stock_issue(session)
     if stock is None:
         return

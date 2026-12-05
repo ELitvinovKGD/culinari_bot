@@ -54,14 +54,82 @@ async def get_item(session: AsyncSession, item_id: int) -> IssueItem:
 
 
 async def get_open_issue(session: AsyncSession) -> Issue | None:
-    """Лавка, которая сейчас принимает заказы (она всегда одна или ни одной)."""
+    """
+    ОБЫЧНАЯ лавка, которая сейчас принимает заказы (одна или ни одной).
+
+    Особые лавки (решение от 05.12) сюда не попадают: эта функция нужна там,
+    где речь именно об обычной недельной лавке — например, к ней (и только
+    к ней) прикрепляются блюда вне лавки. Все открытые лавки — list_open_lavkas.
+    """
     return await session.scalar(
-        select(Issue).where(Issue.status == IssueStatus.OPEN, Issue.kind == IssueKind.LAVKA)
+        select(Issue).where(Issue.status == IssueStatus.OPEN, Issue.kind == IssueKind.LAVKA, Issue.is_special.is_(False))
     )
 
 
+async def list_open_lavkas(session: AsyncSession) -> list[Issue]:
+    """
+    Все лавки на приёме: сначала обычная, потом особые (по времени открытия).
+
+    order_by(Issue.is_special) — False меньше True, поэтому обычная первая.
+    """
+    result = await session.scalars(
+        select(Issue)
+        .where(Issue.status == IssueStatus.OPEN, Issue.kind == IssueKind.LAVKA)
+        .order_by(Issue.is_special, Issue.opened_at, Issue.id)
+    )
+    return list(result)
+
+
+async def issue_for_post(session: AsyncSession, message_id: int | None) -> Issue | None:
+    """
+    Незавершённый выпуск (лавка любого статуса или «вне лавки»), чей пост
+    в группе — сообщение message_id, или None.
+
+    Нужна, когда в группе отвечают на пост: ответ относится к выпуску этого
+    поста. Пост бывает альбомом (несколько сообщений) — проверяем все его id.
+    Закрытые лавки тоже ищем: ответ на пост закрытой лавки — это «приём
+    закрыт», а не заказ в какую-то другую открытую лавку.
+    """
+    if not message_id:
+        return None
+    issues = await session.scalars(select(Issue).where(Issue.status != IssueStatus.FINISHED))
+    for issue in issues:
+        if message_id == issue.group_text_message_id or message_id in (issue.group_message_ids or []):
+            return issue
+    return None
+
+
+async def menu_payload_for_group(session: AsyncSession, reply_to_id: int | None) -> str:
+    """
+    Куда вести кнопку «Заказать» из группы: menu_<id> или просто menu.
+
+    Ответ на пост лавки — в её меню. Не ответ, но лавка на приёме одна — тоже
+    в её меню. Несколько — просто «menu»: бот в личке спросит, какую смотрим.
+    """
+    lavka = await issue_for_post(session, reply_to_id)
+    if lavka is not None and (lavka.kind != IssueKind.LAVKA or lavka.status != IssueStatus.OPEN):
+        lavka = None
+    if lavka is None:
+        lavkas = await list_open_lavkas(session)
+        lavka = lavkas[0] if len(lavkas) == 1 else None
+    return f"menu_{lavka.id}" if lavka else "menu"
+
+
+def set_special(issue: Issue, value: bool) -> None:
+    """
+    Пометить лавку особой или обычной — только в черновике.
+
+    Почему не после публикации: у открытой лавки уже есть заказы и пост,
+    а правило «обычная на приёме одна» проверяется при публикации. Сделай
+    открытую особую обычной — и обычных на приёме могло бы стать две.
+    """
+    if issue.kind != IssueKind.LAVKA or issue.status != IssueStatus.DRAFT:
+        raise ServiceError("Пометку «особая» можно менять только у черновика.")
+    issue.is_special = value
+
+
 async def list_active_issues(session: AsyncSession) -> list[Issue]:
-    """Незавершённые лавки (черновики, открытая, закрытые) — для админки."""
+    """Незавершённые лавки (черновики, открытые, закрытые) — для админки."""
     result = await session.scalars(
         select(Issue)
         .where(Issue.status != IssueStatus.FINISHED, Issue.kind == IssueKind.LAVKA)
@@ -416,14 +484,18 @@ async def open_issue(session: AsyncSession, issue: Issue) -> None:
     """
     Опубликовать выпуск: черновик → открыт.
 
-    Правила: открыт может быть только один выпуск; в выпуске должна быть
-    хотя бы одна позиция в продаже.
+    Правила: обычная лавка на приёме может быть только одна, особых —
+    сколько угодно (решение от 05.12); в выпуске должна быть хотя бы одна
+    позиция в продаже.
     """
     if issue.status != IssueStatus.DRAFT:
         raise ServiceError("Опубликовать можно только черновик.")
     current = await get_open_issue(session)
-    if current is not None:
-        raise ServiceError(f"Сначала закройте приём в выпуске «{current.title}».")
+    if current is not None and not issue.is_special:
+        raise ServiceError(
+            f"Сначала закройте приём в выпуске «{current.title}». "
+            "Или пометьте эту лавку как ⭐ особую — особые могут быть открыты параллельно."
+        )
     if not active_items(issue):
         raise ServiceError("Добавьте в выпуск хотя бы одно блюдо.")
     issue.status = IssueStatus.OPEN

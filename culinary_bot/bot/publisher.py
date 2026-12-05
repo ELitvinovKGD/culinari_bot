@@ -8,6 +8,7 @@
 откатил бы транзакцию, и заказ пропал бы из-за упавшего поста в группе.
 """
 
+import asyncio
 import logging
 
 from aiogram import Bot
@@ -31,8 +32,13 @@ ALBUM_LIMIT = 10  # фото в одном альбоме
 
 
 def menu_payload(issue: Issue) -> str:
-    """Куда ведёт «Заказать» под постом: меню лавки или «🧺 В наличии»."""
-    return "stock" if issue.kind == IssueKind.STOCK else "menu"
+    """
+    Куда ведёт «Заказать» под постом: меню ЭТОЙ лавки или «🧺 В наличии».
+
+    menu_<id> — а не просто menu: лавок на приёме может быть несколько
+    (решение от 05.12), и кнопка под постом должна открыть свою.
+    """
+    return "stock" if issue.kind == IssueKind.STOCK else f"menu_{issue.id}"
 
 
 def deep_link(bot_username: str, payload: str) -> str:
@@ -70,6 +76,41 @@ async def send_safe(
     except TelegramAPIError as error:
         log.warning("Не удалось отправить сообщение в %s: %s", chat_id, error)
         return False
+
+
+# Задачи «удалить сообщение позже». Ссылки держим в множестве: asyncio хранит
+# на задачи только слабые ссылки, и без этого задачу мог бы «съесть» сборщик мусора.
+_delete_tasks: set[asyncio.Task] = set()
+
+# Через сколько секунд бот убирает свои служебные ответы в группе
+# («не понял», «приём закрыт»).
+SERVICE_REPLY_TTL = 120
+# Тесты выключают отложенное удаление: фоновые задачи пережили бы сам тест.
+AUTO_DELETE = True
+
+
+def delete_later(bot: Bot, chat_id: int, message_id: int, seconds: int = SERVICE_REPLY_TTL) -> None:
+    """
+    Удалить сообщение через seconds секунд, не задерживая ответ пользователю.
+
+    asyncio.create_task запускает корутину «в фоне»: обработчик сразу
+    заканчивается, а удаление случится позже. Если бот перезапустится раньше —
+    сообщение просто останется, ничего страшного (решение от 05.12: служебные
+    ответы в группе убираем, чтобы не засорять чат).
+    """
+    if seconds <= 0 or not AUTO_DELETE:
+        return
+
+    async def job() -> None:
+        await asyncio.sleep(seconds)
+        try:
+            await bot.delete_message(chat_id, message_id)
+        except TelegramAPIError:
+            pass  # уже удалили руками или прошло 48 часов — не страшно
+
+    task = asyncio.create_task(job())
+    _delete_tasks.add(task)
+    task.add_done_callback(_delete_tasks.discard)
 
 
 async def send_guide(

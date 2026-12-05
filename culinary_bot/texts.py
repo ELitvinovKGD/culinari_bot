@@ -100,7 +100,24 @@ PRIVACY_NOTICE = (
 )
 
 ASK_NAME = "Как вас зовут?"
-ASK_PHONE = "Ваш телефон для связи?\nНапример: +995 555 123 456"
+# Вступление при оформлении заказа (решение от 05.12): сразу ясно, что
+# телефон и адрес спросят следующими шагами и в имя их писать не нужно.
+ASK_NAME_FIRST = "Теперь заполним данные для заказа - пошагово.\nНачнём: как вас зовут?"
+ASK_PHONE = "Номер, по которому шеф сможет вам позвонить?\nНапример: +382 55 555 555"
+WRITE_AGAIN = "Хорошо, напишите ещё раз:"
+
+
+def check_name(name: str) -> str:
+    """Мягкая проверка имени: похоже, туда вписали что-то кроме имени."""
+    return (
+        f"Похоже, тут не только имя - проверьте пожалуйста:\n<b>{esc(name)}</b>\n\n"
+        "Телефон и адрес спросим следующими шагами."
+    )
+
+
+def check_phone(phone: str) -> str:
+    """Мягкая проверка телефона: мало цифр или посторонние символы."""
+    return f"Проверьте номер, пожалуйста - похоже, в нём ошибка:\n<b>{esc(phone)}</b>"
 ASK_DELIVERY = "Доставка или самовывоз?"
 ASK_ADDRESS = "Адрес доставки? Напишите текстом: город, улица, дом, подъезд, этаж."
 ASK_POINT = (
@@ -416,6 +433,9 @@ def order_for_admin(order: Order, title: str = "Заказ") -> str:
         f"Итого: <b>{format_price(order.total_cents)}</b> · {DELIVERY_LABEL.get(order.delivery_type, order.delivery_type)}",
         f"Телефон: {esc(order.phone)}",
     ]
+    if not order.username:
+        # Без ника шеф не найдёт человека в Telegram (решение от 05.12).
+        lines.append(NO_USERNAME_HINT)
     if order.delivery_type == DeliveryType.DELIVERY:
         if order.address:
             # <code> — в Telegram такой текст копируется одним нажатием.
@@ -427,6 +447,72 @@ def order_for_admin(order: Order, title: str = "Заказ") -> str:
     if order.comment:
         lines.append(f"Комментарий: {esc(order.comment)}")
     return "\n".join(lines)
+
+
+NO_USERNAME_HINT = "⚠️ Ника нет - написать можно через бота: «👤 Клиент» в заказе"
+
+
+def admin_client_text(order: Order, *, has_link: bool) -> str:
+    """
+    Экран «👤 Клиент» у шефа: кто это и что делают кнопки.
+
+    has_link=False — Telegram не дал ссылку на чат (аккаунт скрыт),
+    кнопки «💬 Написать клиенту» нет, остаются способы через бота.
+    """
+    customer = order.customer
+    who = esc(customer.name or order.name)
+    nick = f"@{esc(order.username)}" if order.username else "нет"
+    lines = [f"👤 <b>Клиент заказа №{order.id}</b> — {who}", f"Телефон: {esc(order.phone)}", f"Ник: {nick}", ""]
+    if has_link:
+        lines.append("💬 — открыть чат с клиентом в Telegram")
+    else:
+        lines.append("Прямой ссылки на чат нет (аккаунт скрыт) - пишите через бота")
+    lines += [
+        "✉️ — бот перешлёт ваше сообщение клиенту, его ответ придёт сюда",
+        "📞 — клиенту уйдёт просьба написать вам",
+        "✏️ — исправить имя, телефон или адрес в заказе",
+    ]
+    return "\n".join(lines)
+
+
+ASK_CHEF_MESSAGE = (
+    "Напишите сообщение клиенту - бот перешлёт его от лавки, ответ придёт сюда.\n\n"
+    "<i>/cancel — отменить</i>"
+)
+ASK_CLIENT_REPLY = "Напишите ответ шефу - бот перешлёт его.\n\n<i>/cancel — отменить</i>"
+ONLY_TEXT = "Можно отправить только текст. Напишите сообщение:"
+MESSAGE_SENT = "Отправлено ✅"
+MESSAGE_NOT_SENT = "Не доставлено: похоже, клиент заблокировал бота. Попробуйте позвонить."
+REPLY_SENT = "Ответ отправлен шефу ✅"
+FIX_FIELD_LABEL = {"name": "имя", "phone": "телефон", "address": "адрес"}
+
+
+def chef_message(summary: str, text: str) -> str:
+    """Сообщение от шефа клиенту. Номер заказа клиент не помнит — называем по составу."""
+    return f"✉️ <b>Сообщение от шефа</b> по вашему заказу ({esc(summary)}):\n\n{esc(text)}"
+
+
+def contact_request(summary: str) -> str:
+    """«📞 Попросить связаться»: готовый текст, шефу печатать ничего не надо."""
+    return (
+        f"📞 Шеф не может с вами связаться по вашему заказу: {esc(summary)}\n\n"
+        "Напишите ему пожалуйста - кнопка ниже."
+    )
+
+
+def client_reply_for_admin(order: Order, text: str) -> str:
+    """Ответ клиента шефу: от кого и по какому заказу."""
+    who = esc(order.customer.name or order.name)
+    nick = f" (@{esc(order.username)})" if order.username else ""
+    return f"💬 <b>Ответ клиента</b> {who}{nick} по заказу №{order.id}:\n\n{esc(text)}"
+
+
+def ask_fix_field(field: str) -> str:
+    """Шеф исправляет поле заказа."""
+    return f"Новое значение - {FIX_FIELD_LABEL[field]}:\n\n<i>/cancel — отменить</i>"
+
+
+FIX_SAVED = "Исправлено ✅ (в заказе и в данных клиента)"
 
 
 def new_order_notification(order: Order, *, excel_outdated: bool) -> str:
@@ -543,9 +629,29 @@ def abandoned_list(carts: list) -> str:
     return "\n".join(lines)
 
 
+SPECIAL_LABEL = "⭐ Особая лавка: может быть на приёме вместе с обычной, блюда вне лавки к ней не прикрепляются"
+SPECIAL_ON = "⭐ Лавка особая: её можно опубликовать, даже пока открыта обычная. Блюда вне лавки к ней не прикрепляются."
+SPECIAL_OFF = "Лавка снова обычная: на приёме обычная лавка может быть только одна."
+CHOOSE_LAVKA = "Сейчас открыто несколько лавок - какую смотрим?"
+
+# Заказ сообщением в группе (решение от 05.12). Ответы бота в группе короткие,
+# служебные удаляются сами через пару минут, чтобы не засорять чат.
+CHAT_NOT_UNDERSTOOD = "Не понял заказ - напишите номер блюда и количество через тире, например: 3-2 5-1"
+CHAT_NEW_CLIENT = "Чтобы оформить - нажмите кнопку, заказ уже собран"
+CHAT_WHICH_LAVKA = "К какой лавке заказ?"
+CHAT_CLOSED = "Приём заказов закрыт"
+CHAT_STOCK_IN_BOT = "Блюда в наличии заказываются через бота"
+CHAT_NOT_YOURS = "Эта кнопка для автора заказа"
+BTN_CHAT_CHECKOUT = "🛒 Оформить заказ"
+BTN_CHAT_STOCK = "🧺 Что есть в наличии"
+
+
 def issue_for_admin(issue: Issue, orders_count: int, total_cents: int, abandoned: int = 0) -> str:
     """Экран выпуска в админке."""
-    lines = [f"<b>{esc(issue.title)}</b>", ISSUE_STATUS_LABEL[issue.status], ""]
+    lines = [f"<b>{esc(issue.title)}</b>", ISSUE_STATUS_LABEL[issue.status]]
+    if issue.is_special:
+        lines.append(SPECIAL_LABEL)
+    lines.append("")
     lines.append(f"<b>Шапка:</b> {esc(shorten(issue.header)) if issue.header else '— не заполнена'}")
     lines.append(f"<b>После списка:</b> {esc(shorten(issue.footer)) if issue.footer else '—'}")
     lines.append("")

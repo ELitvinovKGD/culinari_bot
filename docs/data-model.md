@@ -40,6 +40,7 @@ Admin, AdminInvite, Setting — отдельно
 | latitude, longitude | число | Точка на карте, если клиент отправил геопозицию |
 | delivery_type | `delivery` / `pickup` | Способ получения |
 | privacy_accepted | bool | Видел уведомление о данных |
+| current_issue_id | число | Какую лавку клиент сейчас смотрит (лавок на приёме может быть несколько, 05.12) |
 
 ### recipients — получатели клиента (записная книжка)
 
@@ -75,12 +76,14 @@ Admin, AdminInvite, Setting — отдельно
 | title, header, footer | Название, шапка, текст после списка |
 | status | `draft` → `open` → `closed` → `finished` |
 | kind | `lavka` — обычная лавка; `stock` — постоянный «выпуск» «🧺 Блюда вне лавки» (один, всегда открыт) |
+| is_special | ⭐ Особая лавка (например новогодняя): может быть на приёме вместе с обычной; блюда вне лавки к ней не прикрепляются |
 | closing_text, pickup_text | Последнее объявление выдачи: для доставки и для самовывоза |
 | excel_exported_at | Когда скачивали Excel — для предупреждения «таблица изменилась» |
 | group_message_ids, group_text_message_id, group_text_is_caption | Где пост в группе — чтобы обновить |
 | opened_at, closed_at, finished_at | Время переходов |
 
-Правило: одновременно `open` не больше одного выпуска (`services/issues.open_issue`).
+Правило: на приёме (`open`) не больше одной обычной лавки, особых (`is_special`) —
+сколько угодно (`services/issues.open_issue`, решение от 05.12).
 
 ### issue_items — позиции выпуска
 

@@ -6,6 +6,16 @@
 
 Все экраны — одно сообщение, которое обновляется на месте при нажатии
 кнопок, чтобы не засорять чат.
+
+Несколько лавок (решение от 05.12). На приёме может быть одна обычная лавка
+и сколько угодно особых (например, новогодняя). Какую лавку клиент сейчас
+смотрит, хранится в Customer.current_issue_id:
+    - открыта одна лавка — она и текущая, всё как раньше;
+    - несколько — «🍽 Меню» сначала спрашивает «Какую лавку смотрим?»;
+    - кнопка «Заказать» под постом лавки ведёт сразу в её меню (start=menu_<id>);
+    - в кнопках карточек и списка зашит id лавки (CardCb/ListCb.issue_id):
+      нажали под старой карточкой другой лавки — бот переключится на неё.
+Корзина у каждой лавки своя (позиции корзины привязаны к блюдам лавки).
 """
 
 from aiogram import F, Router
@@ -15,9 +25,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from culinary_bot import texts
 from culinary_bot.bot import keyboards, publisher
-from culinary_bot.bot.callbacks import CardCb, CheckoutCb, ListCb
+from culinary_bot.bot.callbacks import CardCb, CheckoutCb, LavkaCb, ListCb
 from culinary_bot.bot.ui import replace_message
-from culinary_bot.db.models import Customer, Issue, IssueItem, utcnow
+from culinary_bot.db.models import Customer, Issue, IssueKind, IssueStatus, IssueItem, utcnow
 from culinary_bot.services import ServiceError
 from culinary_bot.services import cart as cart_service
 from culinary_bot.services import issues as issue_service
@@ -33,9 +43,40 @@ router = Router(name="client_menu")
 # ---------------------------------------------------------------------------
 
 
-async def current_issue_or_none(session: AsyncSession) -> Issue | None:
-    """Открытый выпуск или None."""
-    return await issue_service.get_open_issue(session)
+def is_open_lavka(issue: Issue | None) -> bool:
+    """Лавка (не «вне лавки») и сейчас принимает заказы."""
+    return issue is not None and issue.kind == IssueKind.LAVKA and issue.status == IssueStatus.OPEN
+
+
+async def current_issue_or_none(session: AsyncSession, customer: Customer, issue_id: int = 0) -> Issue | None:
+    """
+    Лавка, с которой сейчас работает клиент, или None.
+
+    issue_id — лавка из нажатой кнопки (CardCb/ListCb.issue_id): если она
+    ещё на приёме, клиент переключается на неё. Иначе берём запомненную
+    (Customer.current_issue_id). Если запомненная уже не на приёме,
+    а открыта ровно одна лавка — она. Несколько и не выбрано — None:
+    тогда нужно спросить клиента (см. ask_lavka).
+    """
+    if issue_id:
+        issue = await session.get(Issue, issue_id)
+        if is_open_lavka(issue):
+            customer.current_issue_id = issue.id
+            return issue
+    if customer.current_issue_id:
+        issue = await session.get(Issue, customer.current_issue_id)
+        if is_open_lavka(issue):
+            return issue
+    lavkas = await issue_service.list_open_lavkas(session)
+    if len(lavkas) == 1:
+        customer.current_issue_id = lavkas[0].id
+        return lavkas[0]
+    return None
+
+
+async def ask_lavka(message: Message, lavkas: list[Issue]) -> None:
+    """Открыто несколько лавок — «Какую лавку смотрим?» с кнопками."""
+    await message.answer(texts.CHOOSE_LAVKA, reply_markup=keyboards.choose_lavka(lavkas))
 
 
 async def has_stock(session: AsyncSession) -> bool:
@@ -97,20 +138,61 @@ async def list_view(session: AsyncSession, customer: Customer, issue: Issue, pag
     return texts.list_view_text(issue), kb
 
 
-async def show_menu(message: Message, session: AsyncSession, customer: Customer) -> None:
+async def show_menu(message: Message, session: AsyncSession, customer: Customer, issue_id: int = 0) -> None:
     """
-    Показать первую карточку открытого выпуска (или «лавка закрыта»).
+    Показать первую карточку лавки (или «лавка закрыта», или выбор лавки).
+
+    issue_id — конкретная лавка (кнопка под её постом, «➕ Дозаказать»):
+    сразу её меню, без вопроса. Без него: одна лавка на приёме — её меню,
+    несколько — сначала «Какую лавку смотрим?» (решение от 05.12).
 
     В самый первый раз — сначала инструкция «Как заказать», сразу за ней меню
     (решение от 01.12: люди «натыкали» плюсиков и думали, что заказали).
     """
-    issue = await current_issue_or_none(session)
-    if issue is None or not issue_service.active_items(issue):
-        await message.answer(texts.NO_OPEN_ISSUE)
-        return
+    issue = None
+    if issue_id:
+        issue = await session.get(Issue, issue_id)
+        if not is_open_lavka(issue):
+            issue = None
+    lavkas = await issue_service.list_open_lavkas(session)
+    if issue is None:
+        lavkas = [lavka for lavka in lavkas if issue_service.active_items(lavka)]
+        if not lavkas:
+            await message.answer(texts.NO_OPEN_ISSUE)
+            return
     if customer.guide_seen_at is None:
         await publisher.send_guide(message.bot, session, message.chat.id)
         customer.guide_seen_at = utcnow()
+    if issue is None:
+        if len(lavkas) > 1:
+            await ask_lavka(message, lavkas)
+            return
+        issue = lavkas[0]
+    if not issue_service.active_items(issue):
+        await message.answer(texts.NO_OPEN_ISSUE)
+        return
+    customer.current_issue_id = issue.id
+    await send_first_card(message, session, customer, issue)
+
+
+async def show_cart(message: Message, session: AsyncSession, customer: Customer, issue_id: int) -> None:
+    """
+    Сразу корзина лавки (полный список с количествами и «✅ Оформить заказ»).
+
+    Сюда ведёт кнопка из группы, когда новый клиент заказал сообщением:
+    корзину бот уже собрал, осталось оформить. Лавка закрылась — обычное меню.
+    """
+    issue = await session.get(Issue, issue_id)
+    if not is_open_lavka(issue):
+        await show_menu(message, session, customer)
+        return
+    customer.current_issue_id = issue.id
+    text, kb = await list_view(session, customer, issue)
+    await message.answer(text, reply_markup=kb)
+
+
+async def send_first_card(message: Message, session: AsyncSession, customer: Customer, issue: Issue) -> None:
+    """Отправить первую карточку меню лавки новым сообщением."""
     text, kb, photo = await card_view(session, customer, issue, 0)
     if photo:
         await message.answer_photo(photo, caption=text, reply_markup=kb)
@@ -118,9 +200,34 @@ async def show_menu(message: Message, session: AsyncSession, customer: Customer)
         await message.answer(text, reply_markup=kb)
 
 
-async def get_issue_for_callback(callback: CallbackQuery, session: AsyncSession) -> Issue | None:
-    """Открытый выпуск; если его нет — сообщить клиенту и вернуть None."""
-    issue = await current_issue_or_none(session)
+@router.callback_query(LavkaCb.filter())
+async def cb_choose_lavka(callback: CallbackQuery, callback_data: LavkaCb, session: AsyncSession, customer: Customer) -> None:
+    """Клиент выбрал лавку на экране «Какую лавку смотрим?» — показать её меню на месте."""
+    issue = await session.get(Issue, callback_data.issue_id)
+    if not is_open_lavka(issue) or not issue_service.active_items(issue):
+        await callback.answer(texts.NO_OPEN_ISSUE, show_alert=True)
+        return
+    customer.current_issue_id = issue.id
+    text, kb, photo = await card_view(session, customer, issue, 0)
+    await replace_message(callback, text, kb, photo)
+    await callback.answer()
+
+
+async def get_issue_for_callback(
+    callback: CallbackQuery, session: AsyncSession, customer: Customer, issue_id: int = 0
+) -> Issue | None:
+    """
+    Лавка для нажатой кнопки; если её нет — сообщить клиенту и вернуть None.
+
+    Лавок несколько и не понятно, какая, — присылаем выбор лавки.
+    """
+    issue = await current_issue_or_none(session, customer, issue_id)
+    if issue is None:
+        lavkas = [lavka for lavka in await issue_service.list_open_lavkas(session) if issue_service.active_items(lavka)]
+        if len(lavkas) > 1:
+            await callback.answer()
+            await ask_lavka(callback.message, lavkas)
+            return None
     if issue is None or not issue_service.active_items(issue):
         # show_alert=True — всплывающее окно, а не короткая подсказка сверху.
         await callback.answer(texts.NO_OPEN_ISSUE, show_alert=True)
@@ -176,7 +283,7 @@ async def cb_hide(callback: CallbackQuery) -> None:
 @router.callback_query(CardCb.filter(F.action.in_({"show", "plus", "minus"})))
 async def cb_card(callback: CallbackQuery, callback_data: CardCb, session: AsyncSession, customer: Customer) -> None:
     """Листание карусели и +/− на карточке."""
-    issue = await get_issue_for_callback(callback, session)
+    issue = await get_issue_for_callback(callback, session, customer, callback_data.issue_id)
     if issue is None:
         return
     if callback_data.action in ("plus", "minus"):
@@ -204,7 +311,7 @@ async def cb_card(callback: CallbackQuery, callback_data: CardCb, session: Async
 @router.callback_query(CheckoutCb.filter(F.action == "list"))
 async def cb_open_list(callback: CallbackQuery, session: AsyncSession, customer: Customer) -> None:
     """Кнопка «Корзина» под карточкой или «Изменить» на экране «Итого»."""
-    issue = await get_issue_for_callback(callback, session)
+    issue = await get_issue_for_callback(callback, session, customer)
     if issue is None:
         return
     text, kb = await list_view(session, customer, issue)
@@ -215,7 +322,7 @@ async def cb_open_list(callback: CallbackQuery, session: AsyncSession, customer:
 @router.callback_query(ListCb.filter(F.action.in_({"plus", "minus", "page"})))
 async def cb_list_qty(callback: CallbackQuery, callback_data: ListCb, session: AsyncSession, customer: Customer) -> None:
     """+/− в полном списке и переход по страницам (страница сохраняется)."""
-    issue = await get_issue_for_callback(callback, session)
+    issue = await get_issue_for_callback(callback, session, customer, callback_data.issue_id)
     if issue is None:
         return
     if callback_data.action != "page":
@@ -236,7 +343,7 @@ async def cb_list_qty(callback: CallbackQuery, callback_data: ListCb, session: A
 @router.callback_query(ListCb.filter(F.action == "card"))
 async def cb_list_card(callback: CallbackQuery, callback_data: ListCb, session: AsyncSession, customer: Customer) -> None:
     """Нажали на название в списке — открыть карточку этого блюда с фото."""
-    issue = await get_issue_for_callback(callback, session)
+    issue = await get_issue_for_callback(callback, session, customer, callback_data.issue_id)
     if issue is None:
         return
     ids = [item.id for item in issue_service.active_items(issue)]
@@ -247,9 +354,9 @@ async def cb_list_card(callback: CallbackQuery, callback_data: ListCb, session: 
 
 
 @router.callback_query(ListCb.filter(F.action == "next"))
-async def cb_summary(callback: CallbackQuery, session: AsyncSession, customer: Customer) -> None:
-    """«Дальше» — экран «Итого» с выбранными позициями."""
-    issue = await get_issue_for_callback(callback, session)
+async def cb_summary(callback: CallbackQuery, callback_data: ListCb, session: AsyncSession, customer: Customer) -> None:
+    """«Оформить заказ» — экран «Итого» с выбранными позициями."""
+    issue = await get_issue_for_callback(callback, session, customer, callback_data.issue_id)
     if issue is None:
         return
     cart = await cart_service.get_cart(session, customer, issue)
@@ -272,7 +379,7 @@ async def cb_summary(callback: CallbackQuery, session: AsyncSession, customer: C
 @router.callback_query(CheckoutCb.filter(F.action == "pick_to"))
 async def cb_pick_to(callback: CallbackQuery, callback_data: CheckoutCb, session: AsyncSession, customer: Customer) -> None:
     """Выбран заказ, к которому добавить: показать итог именно по нему."""
-    issue = await get_issue_for_callback(callback, session)
+    issue = await get_issue_for_callback(callback, session, customer)
     if issue is None:
         return
     cart = await cart_service.get_cart(session, customer, issue)

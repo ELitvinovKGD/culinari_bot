@@ -100,7 +100,8 @@ async def remind_abandoned_carts(bot: Bot, sessionmaker: async_sessionmaker[Asyn
     """Один проход: напомнить тем, кто собрал корзину и N минут её не трогал."""
     sent = 0
     async with sessionmaker() as session:
-        issues = [await issue_service.get_open_issue(session), await issue_service.find_stock_issue(session)]
+        # Все лавки на приёме (обычная и особые) и «вне лавки».
+        issues = [*await issue_service.list_open_lavkas(session), await issue_service.find_stock_issue(session)]
         for issue in issues:
             if issue is None:
                 continue

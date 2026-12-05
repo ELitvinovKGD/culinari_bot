@@ -208,6 +208,26 @@ async def cb_view(callback: CallbackQuery, callback_data: IssueCb, state: FSMCon
         await callback.answer()
 
 
+@router.callback_query(IssueCb.filter(F.action == "special"))
+async def cb_special(callback: CallbackQuery, callback_data: IssueCb, session: AsyncSession) -> None:
+    """
+    «⭐ Особая лавка» — переключить пометку у черновика (решение от 05.12).
+
+    Особая (например новогодняя) может быть на приёме одновременно
+    с обычной недельной; блюда вне лавки к ней не прикрепляются.
+    """
+    issue = await load_issue(callback, session, callback_data.issue_id)
+    if not issue:
+        return
+    try:
+        issue_service.set_special(issue, not issue.is_special)
+    except ServiceError as error:
+        await callback.answer(str(error), show_alert=True)
+        return
+    await callback.answer(texts.SPECIAL_ON if issue.is_special else texts.SPECIAL_OFF, show_alert=True)
+    await send_issue(callback.message, session, issue)
+
+
 @router.callback_query(IssueCb.filter(F.action == "add"))
 async def cb_add(callback: CallbackQuery, callback_data: IssueCb, session: AsyncSession) -> None:
     """Выбор блюда для выпуска: недавние сверху, страницы, поиск (admin_picker.py)."""

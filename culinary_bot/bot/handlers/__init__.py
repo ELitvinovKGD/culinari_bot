@@ -28,6 +28,7 @@ from culinary_bot.bot.handlers import (
     client_menu,
     client_orders,
     client_profile,
+    client_relay,
     client_stock,
     group,
     start,
@@ -58,7 +59,9 @@ def build_router() -> Router:
     # client_orders раньше client_checkout: кнопка «Мои заказы» должна
     # сработать, даже если клиент бросил оформление на шаге «введите имя»,
     # а не записаться в имя.
-    for module in (client_orders, client_profile, client_stock, client_menu, client_checkout):
+    # client_relay — последним: ответ шефу ловит любой текст, поэтому кнопки
+    # нижнего меню должны успеть сработать раньше (см. client_relay.py).
+    for module in (client_orders, client_profile, client_stock, client_menu, client_checkout, client_relay):
         private.include_router(module.router)
 
     root.include_router(private)

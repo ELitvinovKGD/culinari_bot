@@ -59,6 +59,20 @@ async def cmd_start(
         await notify_admins(bot, session, f"👥 Новый администратор: {texts.esc(admin.name)}")
         return
 
+    # «menu_15» — кнопка под постом конкретной лавки (решение от 05.12: лавок
+    # на приёме может быть несколько). Просто «menu» — старые посты и #заказ:
+    # тогда при нескольких лавках бот спросит, какую смотрим.
+    lavka_id = 0
+    if payload.startswith("menu_") and payload.removeprefix("menu_").isdigit():
+        lavka_id = int(payload.removeprefix("menu_"))
+        payload = "menu"
+    # «cart_15» — кнопка «🛒 Оформить заказ» под заказом сообщением в группе
+    # от нового клиента: корзина уже собрана, сразу показываем её.
+    cart_lavka = 0
+    if payload.startswith("cart_") and payload.removeprefix("cart_").isdigit():
+        cart_lavka = int(payload.removeprefix("cart_"))
+        payload = "menu"
+
     if payload in ("menu", "stock"):
         # «Заказать» под постом: админ здесь — покупатель, даём клиентские кнопки
         # (с «👨‍🍳 Режим шефа», чтобы вернуться).
@@ -66,8 +80,10 @@ async def cmd_start(
     else:
         kb = keyboards.main_menu(is_admin)
     await message.answer(texts.WELCOME, reply_markup=kb)
-    if payload == "menu":
-        await client_menu.show_menu(message, session, customer)
+    if cart_lavka:
+        await client_menu.show_cart(message, session, customer, cart_lavka)
+    elif payload == "menu":
+        await client_menu.show_menu(message, session, customer, lavka_id)
     elif payload == "stock":
         # Кнопка «Заказать» под постом блюд вне лавки.
         await client_stock.show_stock(message, session, customer)

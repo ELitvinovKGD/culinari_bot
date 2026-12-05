@@ -34,6 +34,10 @@ class CardCb(CallbackData, prefix="card"):
     action: str
     index: int  # номер карточки в карусели (0, 1, 2...)
     item_id: int = 0
+    # Из какой лавки карточка (решение от 05.12: лавок на приёме может быть
+    # несколько). Нажали кнопку под старой карточкой другой лавки — бот
+    # переключится на неё, а не перепутает блюда. 0 — «текущая лавка клиента».
+    issue_id: int = 0
 
 
 class ListCb(CallbackData, prefix="lst"):
@@ -45,6 +49,25 @@ class ListCb(CallbackData, prefix="lst"):
     action: str
     item_id: int = 0
     page: int = 0
+    issue_id: int = 0  # из какой лавки список (как у CardCb); 0 — текущая лавка клиента
+
+
+class ChatOrderCb(CallbackData, prefix="gco"):
+    """
+    Заказ сообщением в группе (решение от 05.12): выбор лавки, когда открыто
+    несколько, а клиент написал не ответом на пост. issue_id — выбранная лавка.
+
+    Сам заказ в кнопку не влезает (предел 64 байта), поэтому бот берёт его
+    из сообщения клиента, на которое отвечал вопросом «К какой лавке?».
+    """
+
+    issue_id: int
+
+
+class LavkaCb(CallbackData, prefix="lav"):
+    """Выбор лавки, когда на приёме их несколько (решение от 05.12): открыть меню issue_id."""
+
+    issue_id: int
 
 
 class CheckoutCb(CallbackData, prefix="chk"):
@@ -52,7 +75,8 @@ class CheckoutCb(CallbackData, prefix="chk"):
     Шаги оформления: list (к списку), confirm (итого верно), privacy (понятно),
     data_ok, data_edit, delivery, pickup, keep (оставить прежнее), skip (пропустить),
     skip_point, skip_note, gift (другому получателю), pick_rec, new_rec,
-    payer_me, payer_rec, add_to (дозаказ: добавить к заказу получателя rid; 0 — к своему).
+    payer_me, payer_rec, add_to (дозаказ: добавить к заказу получателя rid; 0 — к своему),
+    val_ok / val_fix (мягкая проверка имени и телефона: «Всё верно» / «Исправить»).
 
     rid — id получателя из записной книжки (0 — заказ себе).
     """
@@ -63,6 +87,18 @@ class CheckoutCb(CallbackData, prefix="chk"):
 
 class MyOrderCb(CallbackData, prefix="my"):
     """«Мои заказы»: cancel (спросить), cancel_yes (подтвердить), edit (вернуть в корзину), more (дозаказать)."""
+
+    action: str
+    order_id: int
+
+
+class ChefMsgCb(CallbackData, prefix="cmsg"):
+    """
+    Под сообщением от шефа у клиента: reply — ответить через бота.
+
+    order_id — заказ, о котором переписка. Обработчик проверяет, что заказ
+    принадлежит именно этому клиенту (данные кнопки можно подделать).
+    """
 
     action: str
     order_id: int
@@ -103,7 +139,8 @@ class IssueCb(CallbackData, prefix="iss"):
     Выпуск: view, new, add (выбрать блюдо), add_dish (добавить конкретное),
     preview, publish, publish_yes, update_post, orders, excel, close, finish,
     finish_yes, delete, delete_yes, leftovers, leftovers_from (из уведомления об отмене),
-    close_yes, announce (объявить выдачу), announce_yes.
+    close_yes, announce (объявить выдачу), announce_yes,
+    special (⭐ переключить «особая лавка» у черновика, решение от 05.12).
     """
 
     action: str
@@ -129,11 +166,19 @@ class ItemCb(CallbackData, prefix="itm"):
 
 
 class AOrderCb(CallbackData, prefix="aord"):
-    """Заказ в админке: view, delivered, cancel, cancel_yes, extra, del_extra."""
+    """
+    Заказ в админке: view, back (вернуть карточку на место), delivered, cancel,
+    cancel_yes, extra, del_extra.
+
+    Меню «👤 Клиент» (решение от 05.12): client (открыть), msg (написать через
+    бота), ask_contact (попросить связаться), fix (что исправить),
+    fix_field (исправить поле field: name / phone / address).
+    """
 
     action: str
     order_id: int
     extra_id: int = 0
+    field: str = ""
 
 
 class FieldCb(CallbackData, prefix="fld"):

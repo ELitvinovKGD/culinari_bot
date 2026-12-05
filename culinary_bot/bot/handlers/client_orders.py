@@ -177,9 +177,11 @@ async def cb_editor(
 
 
 @router.callback_query(MyOrderCb.filter(F.action == "more"))
-async def cb_more(callback: CallbackQuery, session: AsyncSession, customer: Customer) -> None:
-    """«➕ Дозаказать» — открыть меню текущего выпуска."""
-    await client_menu.show_menu(callback.message, session, customer)
+async def cb_more(callback: CallbackQuery, callback_data: MyOrderCb, session: AsyncSession, customer: Customer) -> None:
+    """«➕ Дозаказать» — открыть меню лавки этого заказа (лавок может быть несколько)."""
+    order = await session.get(Order, callback_data.order_id)
+    issue_id = order.issue_id if order is not None and order.customer_id == customer.id else 0
+    await client_menu.show_menu(callback.message, session, customer, issue_id)
     await callback.answer()
 
 

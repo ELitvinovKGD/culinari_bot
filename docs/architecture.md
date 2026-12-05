@@ -56,7 +56,8 @@ Telegram ──► bot/ (обработчики, кнопки)  ──►  servi
 | `services/issues.py` | Выпуски, позиции, переходы состояний |
 | `services/cart.py` | Корзина |
 | `services/orders.py` | Заказы, отмена, позиции шефа, итоги по клиентам |
-| `services/customers.py` | Клиенты, телефон, удаление данных |
+| `services/customers.py` | Клиенты, мягкие проверки имени и телефона, удаление данных |
+| `services/chat_order.py` | Заказ сообщением в группе: разбор «3-2 5-1», корзина из сообщения |
 | `services/recipients.py` | Записная книжка получателей (заказы другим людям) |
 | `services/admins.py` | Админы и приглашения |
 | `services/settings.py` | Настройки шефа (группа, самовывоз, тексты) |
@@ -72,11 +73,12 @@ Telegram ──► bot/ (обработчики, кнопки)  ──►  servi
 | `bot/jobs.py` | Объявление заказа сразу; фоновая задача: сводка изменений через 10 мин, снятие брони |
 | `bot/ui.py` | `replace_message` — показать экран на месте старого (текст или фото) |
 | `bot/handlers/start.py` | `/start`, нижние кнопки, `/delete_me` |
-| `bot/handlers/client_menu.py` | Карусель, список, «Итого» |
+| `bot/handlers/client_menu.py` | Выбор лавки (если их несколько), карусель, список, «Итого» |
 | `bot/handlers/client_checkout.py` | Ввод данных и создание заказа (FSM) |
 | `bot/handlers/client_orders.py` | «Мои заказы», отмена |
 | `bot/handlers/client_stock.py` | «🧺 В наличии» у клиента |
 | `bot/handlers/client_profile.py` | «👤 Мои данные»: свои данные и получатели |
+| `bot/handlers/client_relay.py` | Ответ клиента шефу через бота («↩️ Ответить через бота») |
 | `bot/handlers/admin_main.py` | Меню админки, настройки, админы |
 | `bot/handlers/admin_picker.py` | Выбор блюда: страницы, недавние, поиск по названию/составу |
 | `bot/handlers/admin_stock.py` | «🧺 Блюда вне лавки» в админке |
@@ -84,8 +86,8 @@ Telegram ──► bot/ (обработчики, кнопки)  ──►  servi
 | `bot/handlers/admin_fields.py` | Универсальная правка полей |
 | `bot/handlers/admin_catalog.py` | Каталог и создание блюда |
 | `bot/handlers/admin_issues.py` | Выпуски, проверка цены, публикация, закрытие, дополнительные блюда |
-| `bot/handlers/admin_orders.py` | Заказ в админке, позиции шефа |
-| `bot/handlers/group.py` | `/connect` в группе |
+| `bot/handlers/admin_orders.py` | Заказ в админке, позиции шефа, меню «👤 Клиент» (написать, попросить связаться, исправить данные) |
+| `bot/handlers/group.py` | `/connect` в группе, `#заказ`/`#вналичии`, заказ сообщением «3-2 5-1» |
 
 ## Термины, которые встречаются в коде
 

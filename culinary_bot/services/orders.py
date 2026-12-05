@@ -216,7 +216,7 @@ async def lavka_orders_with_stock(session: AsyncSession, stock: Issue) -> list[O
 async def attachable_orders(session: AsyncSession, customer: Customer) -> list[Order]:
     """
     Заказы клиента в лавках, к которым можно добавить блюда вне лавки:
-    лавка открыта или закрыта (ещё не развезена), заказ принят.
+    лавка обычная (не особая), открыта или закрыта (ещё не развезена), заказ принят.
     По одному (последнему) на пару «лавка + получатель».
     """
     result = await session.scalars(
@@ -227,6 +227,9 @@ async def attachable_orders(session: AsyncSession, customer: Customer) -> list[O
             Order.status == OrderStatus.ACCEPTED,
             Issue.kind == IssueKind.LAVKA,
             Issue.status.in_([IssueStatus.OPEN, IssueStatus.CLOSED]),
+            # Особая лавка (например новогодняя) развозится через недели —
+            # готовую еду вне лавки к ней не цепляем (решение от 05.12).
+            Issue.is_special.is_(False),
         )
         .order_by(Order.id)
     )
@@ -657,3 +660,69 @@ def summarize_by_customer(orders: list[Order]) -> list[CustomerSummary]:
         return (first_order_of_customer[customer_id], 0 if recipient_id is None else 1, first_order_of_group[key])
 
     return [summaries[key] for key in sorted(summaries, key=position)]
+
+
+# ---------------------------------------------------------------------------
+# Контакты клиента в заказе (решение от 05.12)
+#
+# Шеф исправляет имя, телефон или адрес прямо в заказе: клиентка вписала
+# в поле «имя» сразу всё, или телефон оказался с ошибкой.
+# ---------------------------------------------------------------------------
+
+CONTACT_FIELDS = ("name", "phone", "address")
+
+
+async def update_contact(session: AsyncSession, order: Order, field: str, value: str) -> None:
+    """
+    Исправить контакт в заказе — во всех его частях и в профиле.
+
+    Части: «заказ» для клиента — это голова и добавки (см. group_parts),
+    у каждой своя копия контактов, поэтому правим все, иначе в Excel и в
+    списке у шефа остались бы старые данные.
+
+    Профиль: заказ себе → данные клиента (Customer), подарок → получатель
+    из записной книжки (Recipient). Так ошибка не повторится в следующем
+    заказе, где бот подставит сохранённые данные.
+
+    Адрес меняем только текстом: точка на карте остаётся прежней — шеф
+    правит опечатку, а не переезд клиента.
+    """
+    if field not in CONTACT_FIELDS:
+        raise ServiceError("Неизвестное поле.")
+    value = value.strip()
+    if not value:
+        raise ServiceError("Пустое значение.")
+    limits = {"name": 100, "phone": 32, "address": 500}
+    if len(value) > limits[field]:
+        raise ServiceError(f"Слишком длинно (до {limits[field]} символов).")
+    if field == "address" and order.delivery_type != DeliveryType.DELIVERY:
+        raise ServiceError("Это самовывоз — адреса в заказе нет.")
+
+    parts = await group_parts(session, order)
+    if order not in parts:
+        parts.append(order)
+    for part in parts:
+        setattr(part, field, value)
+
+    if order.recipient_id is not None:
+        if order.recipient is not None:
+            setattr(order.recipient, field, value)
+    else:
+        setattr(order.customer, field, value)
+
+
+async def order_summary(session: AsyncSession, order: Order) -> str:
+    """
+    Состав заказа одной строкой: «Уха Донская ×1, Фило пирог ×1».
+
+    Клиент не помнит номер заказа (решение от 05.12), поэтому в сообщениях
+    от шефа называем заказ по составу. Берём все части заказа вместе.
+    """
+    parts = await group_parts(session, order)
+    if order not in parts:
+        parts.append(order)
+    counts: dict[str, int] = {}
+    for part in parts:
+        for item in part.items:
+            counts[item.name] = counts.get(item.name, 0) + item.quantity
+    return ", ".join(f"{name} ×{qty}" for name, qty in counts.items())
