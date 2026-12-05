@@ -140,7 +140,8 @@ class IssueCb(CallbackData, prefix="iss"):
     preview, publish, publish_yes, update_post, orders, excel, close, finish,
     finish_yes, delete, delete_yes, leftovers, leftovers_from (из уведомления об отмене),
     close_yes, announce (объявить выдачу), announce_yes,
-    special (⭐ переключить «особая лавка» у черновика, решение от 05.12).
+    special (⭐ переключить «особая лавка» у черновика, решение от 05.12),
+    repeat (🔁 повторить лавку — новый черновик с теми же блюдами, решение от 06.12).
     """
 
     action: str

@@ -38,6 +38,26 @@ def visible_length(html_text: str) -> int:
     return len(html.unescape(without_tags))
 
 
+def local_date(moment: datetime | None) -> str:
+    """Дата из базы (UTC) → «06.12» в часовом поясе лавки; пусто, если даты нет."""
+    if moment is None:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo(settings.timezone)).strftime("%d.%m")
+
+
+def issue_date(issue: Issue) -> str:
+    """
+    Дата лавки для списков (решение от 06.12): одинаковые названия различаются
+    датой — «GREAT HITS · 29.11» и «GREAT HITS · 06.12».
+    Архив — дата завершения, на приёме и закрытые — открытия, черновик — создания.
+    """
+    if issue.status == IssueStatus.FINISHED:
+        return local_date(issue.finished_at)
+    return local_date(issue.opened_at or issue.created_at)
+
+
 def local_time(moment: datetime) -> str:
     """
     Время из базы (UTC) → «25.11, 18:14» в часовом поясе лавки (TIMEZONE в .env).
@@ -645,6 +665,10 @@ def abandoned_list(carts: list) -> str:
     return "\n".join(lines)
 
 
+REPEAT_DONE = (
+    "🔁 Готов черновик - копия лавки: те же блюда, цены и тексты.\n"
+    "Поправьте название (в конце «(повтор)»), цены и состав - и публикуйте."
+)
 SPECIAL_LABEL = "⭐ Особая лавка: может быть на приёме вместе с обычной, блюда вне лавки к ней не прикрепляются"
 SPECIAL_ON = "⭐ Лавка особая: её можно опубликовать, даже пока открыта обычная. Блюда вне лавки к ней не прикрепляются."
 SPECIAL_OFF = "Лавка снова обычная: на приёме обычная лавка может быть только одна."

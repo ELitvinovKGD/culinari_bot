@@ -340,6 +340,43 @@ async def create_draft(session: AsyncSession, title: str) -> Issue:
     return issue
 
 
+async def repeat_issue(session: AsyncSession, source: Issue) -> Issue:
+    """
+    «🔁 Повторить лавку» (решение от 06.12): новый черновик по образцу старой лавки.
+
+    Копируются название (с пометкой «(повтор)», чтобы шеф не перепутал и
+    переименовал перед публикацией), шапка, текст после списка и блюда в том же
+    порядке — со своими ценами, порциями, описаниями и фото, как были в лавке.
+    Снятые с продажи («⛔ закончилось») снова в продаже: это было про ту неделю.
+
+    НЕ копируются заказы, статистика, пост в группе и пометка «⭐ особая» —
+    новая лавка отдельная запись и начинает с нуля, у старой всё остаётся.
+    """
+    if source.kind != IssueKind.LAVKA:
+        raise ServiceError("Повторить можно только лавку.")
+    suffix = " (повтор)"
+    title = source.title.removesuffix(suffix)[: 200 - len(suffix)] + suffix
+    issue = Issue(title=title, header=source.header, footer=source.footer, status=IssueStatus.DRAFT, items=[])
+    for position, item in enumerate(source.items, start=1):
+        issue.items.append(
+            IssueItem(
+                dish_id=item.dish_id,
+                position=position,
+                emoji=item.emoji,
+                name=item.name,
+                description=item.description,
+                portion=item.portion,
+                composition=item.composition,
+                price_cents=item.price_cents,
+                photo_file_id=item.photo_file_id,
+                is_active=True,
+            )
+        )
+    session.add(issue)
+    await session.flush()
+    return issue
+
+
 def ensure_editable(issue: Issue) -> None:
     """Править можно только черновик и открытый выпуск (блюда вне лавки — всегда открыты)."""
     if issue.status not in (IssueStatus.DRAFT, IssueStatus.OPEN):

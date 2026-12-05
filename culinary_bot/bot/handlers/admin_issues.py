@@ -208,6 +208,22 @@ async def cb_view(callback: CallbackQuery, callback_data: IssueCb, state: FSMCon
         await callback.answer()
 
 
+@router.callback_query(IssueCb.filter(F.action == "repeat"))
+async def cb_repeat(callback: CallbackQuery, callback_data: IssueCb, session: AsyncSession) -> None:
+    """«🔁 Повторить лавку» — новый черновик с теми же блюдами (см. issues.repeat_issue)."""
+    source = await load_issue(callback, session, callback_data.issue_id)
+    if not source:
+        return
+    try:
+        issue = await issue_service.repeat_issue(session, source)
+    except ServiceError as error:
+        await callback.answer(str(error), show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(texts.REPEAT_DONE)
+    await send_issue(callback.message, session, issue)
+
+
 @router.callback_query(IssueCb.filter(F.action == "special"))
 async def cb_special(callback: CallbackQuery, callback_data: IssueCb, session: AsyncSession) -> None:
     """

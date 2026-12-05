@@ -572,7 +572,9 @@ def issues_list(items: list[Issue], archive: bool) -> InlineKeyboardMarkup:
     for issue in items:
         label = texts.ISSUE_STATUS_LABEL[issue.status].split()[0]
         star = "⭐ " if issue.is_special else ""
-        kb.button(text=f"{label} {star}{issue.title}", callback_data=IssueCb(action="view", issue_id=issue.id))
+        date = texts.issue_date(issue)
+        when = f" · {date}" if date else ""
+        kb.button(text=f"{label} {star}{issue.title}{when}", callback_data=IssueCb(action="view", issue_id=issue.id))
     if archive:
         kb.button(text="← Выпуски", callback_data=AdmCb(section="issues"))
     else:
@@ -628,8 +630,12 @@ def issue(i: Issue) -> InlineKeyboardMarkup:
         sizes.append(1)
     if i.status == IssueStatus.CLOSED:
         add("📣 Объявить выдачу", IssueCb(action="announce", issue_id=iid))
-        add("✅ Выпуск развезён", IssueCb(action="finish", issue_id=iid))
+        # Раньше «✅ Выпуск развезён» — не было понятно, что лавка уходит в архив (06.12).
+        add("✅ Развезено - в архив", IssueCb(action="finish", issue_id=iid))
         sizes += [1, 1]
+    if i.kind == IssueKind.LAVKA and i.status in (IssueStatus.CLOSED, IssueStatus.FINISHED):
+        add("🔁 Повторить лавку", IssueCb(action="repeat", issue_id=iid))
+        sizes.append(1)
     add("← Выпуски", AdmCb(section="issues"))
     sizes.append(1)
     kb.adjust(*sizes)

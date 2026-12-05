@@ -1563,3 +1563,39 @@ async def test_package_05_12_chat_order(harness):
     await press(CLIENT)
     async with h.maker() as s:
         assert [o.issue_id for o in await s.scalars(select(Order).order_by(Order.id))][-1] == ny_id
+
+
+async def test_repeat_lavka_and_dates(harness):
+    """06.12: «🔁 Повторить лавку» — черновик-копия; даты в списке выпусков; кнопка «в архив»."""
+    from culinary_bot.services import catalog as catalog_service
+    from culinary_bot.services import issues as issue_service
+
+    h = harness
+    async with h.maker() as s:
+        soup = await catalog_service.create_dish(s, name="Суп", price_cents=1000)
+        pie = await catalog_service.create_dish(s, name="Пирог", price_cents=1400)
+        lavka = await issue_service.create_draft(s, "GREAT HITS")
+        lavka.header = "Шапка"
+        await issue_service.add_dish_to_issue(s, lavka, soup)
+        await issue_service.add_dish_to_issue(s, lavka, pie)
+        lavka.items[1].price_cents = 1500  # цена в лавке отличалась от каталога
+        lavka.items[0].is_active = False  # суп тогда закончился
+        await issue_service.open_issue(s, lavka)
+        await issue_service.close_issue(s, lavka)
+        await s.commit()
+        lavka_id = lavka.id
+
+    await h.click(OWNER, IssueCb(action="view", issue_id=lavka_id))
+    labels = [b.text for row in last_screen(h).reply_markup.inline_keyboard for b in row]
+    assert "✅ Развезено - в архив" in labels and "🔁 Повторить лавку" in labels
+
+    await h.click(OWNER, IssueCb(action="repeat", issue_id=lavka_id))
+    async with h.maker() as s:
+        copy = (await s.scalars(select(Issue).where(Issue.id != lavka_id))).one()
+        assert copy.title == "GREAT HITS (повтор)" and copy.status == IssueStatus.DRAFT and copy.header == "Шапка"
+        assert [(i.name, i.price_cents, i.is_active) for i in copy.items] == [("Суп", 1000, True), ("Пирог", 1500, True)]
+
+    # В списке выпусков — дата рядом с названием.
+    await h.click(OWNER, AdmCb(section="issues"))
+    labels = [b.text for row in last_screen(h).reply_markup.inline_keyboard for b in row]
+    assert any(t.startswith("🔒 GREAT HITS · ") for t in labels)
