@@ -1378,7 +1378,9 @@ async def test_package_05_12_contacts(harness):
         await s.commit()
     await h.click(OWNER, AOrderCb(action="ask_contact", order_id=order_id))
     to_client = [c for c in h.fake.calls if getattr(c, "chat_id", None) == CLIENT][-1]
-    url = to_client.reply_markup.inline_keyboard[0][0].url
+    buttons = [b for row in to_client.reply_markup.inline_keyboard for b in row]
+    assert len(buttons) == 1  # ник шефа есть — только «Написать шефу», без «Ответить через бота»
+    url = buttons[0].url
     assert url.startswith("https://t.me/chef_lavka?text=")
     assert unquote(url.split("text=")[1]) == f"Добрый день, вы просили связаться по заказу №{order_id}: Уха Донская ×2"
 
