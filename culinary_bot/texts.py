@@ -682,6 +682,12 @@ CHAT_WHICH_LAVKA = "К какой лавке заказ?"
 CHAT_CLOSED = "Приём заказов закрыт"
 CHAT_STOCK_IN_BOT = "Блюда в наличии заказываются через бота"
 CHAT_NOT_YOURS = "Эта кнопка для автора заказа"
+CHAT_CONFIRM_WHICH = "Похоже на заказ - к какой лавке?"
+
+
+def chat_confirm(summary: str) -> str:
+    """Сообщение с парами и непонятными словами — переспрашиваем (решение от 06.12)."""
+    return f"Похоже на заказ: {esc(summary)} - оформить?"
 BTN_CHAT_CHECKOUT = "🛒 Оформить заказ"
 BTN_CHAT_STOCK = "🧺 Что есть в наличии"
 

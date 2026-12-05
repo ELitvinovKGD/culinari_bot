@@ -213,13 +213,27 @@ def choose_lavka(lavkas: list[Issue]) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def chat_choose_lavka(lavkas: list[Issue]) -> InlineKeyboardMarkup:
-    """В группе: «К какой лавке заказ?» — кнопки с названиями лавок."""
+def chat_choose_lavka(lavkas: list[Issue], with_no: bool = False) -> InlineKeyboardMarkup:
+    """
+    В группе: «К какой лавке заказ?» — кнопки с названиями лавок.
+    with_no — ещё «Нет, это не заказ» (когда бот лишь заподозрил заказ).
+    """
     kb = InlineKeyboardBuilder()
     for lavka in lavkas:
         mark = "⭐ " if lavka.is_special else ""
         kb.button(text=f"{mark}{lavka.title}", callback_data=ChatOrderCb(issue_id=lavka.id))
+    if with_no:
+        kb.button(text="Нет, это не заказ", callback_data=ChatOrderCb(issue_id=0))
     kb.adjust(1)
+    return kb.as_markup()
+
+
+def chat_confirm(lavka_id: int) -> InlineKeyboardMarkup:
+    """В группе: «Похоже на заказ… - оформить?» — [✅ Да] [Нет] (0 — «Нет»)."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ Да", callback_data=ChatOrderCb(issue_id=lavka_id))
+    kb.button(text="Нет", callback_data=ChatOrderCb(issue_id=0))
+    kb.adjust(2)
     return kb.as_markup()
 
 

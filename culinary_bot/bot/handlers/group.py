@@ -176,6 +176,12 @@ async def on_chat_order(message: Message, session: AsyncSession, customer: Custo
         return
 
     strict = target is None
+    if strict and parsed.pairs and not parsed.clean:
+        # Пары есть, но рядом непонятные слова («пожалуйсто 3-2», «3-2 без лука»):
+        # молча пропустить — потерять заказ из-за опечатки, оформить сразу —
+        # принять за заказ «приеду в 5-6». Поэтому переспрашиваем (решение от 06.12).
+        await ask_to_confirm(message, session, parsed, bot_username)
+        return
     if not chat_order.is_order(parsed, strict=strict):
         # Ответом на пост лавки написали цифры, но пар не нашлось («3», «уха 2») —
         # человек явно пытался заказать: подсказываем формат. Иначе — обычная переписка.
@@ -200,12 +206,39 @@ async def on_chat_order(message: Message, session: AsyncSession, customer: Custo
     await place_chat_order(message, session, customer, target, parsed, bot_username)
 
 
+async def ask_to_confirm(message: Message, session: AsyncSession, parsed, bot_username: str) -> None:
+    """
+    «Похоже на заказ: Уха ×2 - оформить?» [✅ Да] [Нет] — для сообщения не ответом
+    на пост, где кроме пар есть непонятные слова.
+
+    Нажать может только автор (проверка в cb_chat_lavka). Никто не нажал —
+    вопрос сам исчезнет вместе с остальными служебными ответами.
+    Номера не сходятся с лавкой или приём закрыт — это скорее обычная
+    переписка («приеду в 5-6»), бот молчит.
+    """
+    lavkas = [lavka for lavka in await issue_service.list_open_lavkas(session) if issue_service.active_items(lavka)]
+    if not lavkas:
+        return
+    if len(lavkas) > 1:
+        # Лавок несколько — сразу спрашиваем, к какой: выбор лавки и есть «да».
+        await reply_service(message, texts.CHAT_CONFIRM_WHICH, keyboards.chat_choose_lavka(lavkas, with_no=True), ttl=600)
+        return
+    lavka = lavkas[0]
+    try:
+        items = chat_order.match_items(lavka, parsed.pairs)
+    except ServiceError:
+        return
+    summary = ", ".join(f"{item.name} ×{qty}" for item, qty in items.values())
+    await reply_service(message, texts.chat_confirm(summary), keyboards.chat_confirm(lavka.id), ttl=600)
+
+
 @router.callback_query(ChatOrderCb.filter())
 async def cb_chat_lavka(
     callback: CallbackQuery, callback_data: ChatOrderCb, session: AsyncSession, customer: Customer, bot_username: str
 ) -> None:
     """
-    Клиент выбрал лавку на вопросе «К какой лавке заказ?».
+    Клиент выбрал лавку на вопросе «К какой лавке заказ?» или ответил
+    на «Похоже на заказ - оформить?» (issue_id=0 — «Нет»).
 
     Сам заказ берём из сообщения клиента, на которое бот отвечал вопросом
     (reply_to_message). БЕЗОПАСНОСТЬ: нажать может любой участник группы,
@@ -219,6 +252,14 @@ async def cb_chat_lavka(
         return
     if original.from_user.id != callback.from_user.id:
         await callback.answer(texts.CHAT_NOT_YOURS, show_alert=True)
+        return
+    if not callback_data.issue_id:
+        # «Нет» на «Похоже на заказ?» — убираем вопрос, ничего не оформляем.
+        await callback.answer()
+        try:
+            await question.delete()
+        except TelegramAPIError:
+            pass
         return
     lavka = await session.get(Issue, callback_data.issue_id)
     if lavka is None or lavka.status != IssueStatus.OPEN or lavka.kind != IssueKind.LAVKA:

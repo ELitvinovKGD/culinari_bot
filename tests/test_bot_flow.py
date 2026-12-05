@@ -1533,6 +1533,28 @@ async def test_package_05_12_chat_order(harness):
     labels = [b.text for row in last_screen(h).reply_markup.inline_keyboard for b in row]
     assert "3" in labels and any("Оформить заказ" in t for t in labels)
 
+    # Пары и непонятные слова без ответа на пост — бот переспрашивает (06.12).
+    async def press_on(msg, user_id, issue_id):
+        q = fake_message(GROUP, "?", reply_to=msg)
+        cb = CallbackQuery(
+            id=str(next(_ids)),
+            from_user=User(id=user_id, is_bot=False, first_name="X"),
+            chat_instance="ci",
+            message=q,
+            data=ChatOrderCb(issue_id=issue_id).pack(),
+        )
+        await h.dp.feed_update(h.bot, Update(update_id=next(_ids), callback_query=cb))
+
+    typo = await h.send(CLIENT, "пожалуйсто 2-1", chat_id=GROUP)
+    question = last_screen(h)
+    assert question.text == "Похоже на заказ: Пирог ×1 - оформить?"
+    await press_on(typo, CLIENT, 0)  # «Нет» — ничего не оформляем
+    async with h.maker() as s:
+        assert len(list(await s.scalars(select(Order)))) == 2
+    await press_on(typo, CLIENT, lavka_id)  # «Да» — добавка к заказу Евы
+    async with h.maker() as s:
+        assert len(list(await s.scalars(select(Order)))) == 3
+
     # Две лавки и сообщение не ответом на пост — «К какой лавке заказ?»; нажать может только автор.
     async with h.maker() as s:
         duck = await catalog_service.create_dish(s, name="Утка", price_cents=3000)
