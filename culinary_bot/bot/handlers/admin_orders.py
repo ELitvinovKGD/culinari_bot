@@ -24,6 +24,7 @@ from culinary_bot.bot.callbacks import AOrderCb
 from culinary_bot.bot.ui import replace_message
 from culinary_bot.db.models import IssueKind, IssueStatus, Order
 from culinary_bot.services import ServiceError
+from culinary_bot.services import issues as issue_service
 from culinary_bot.services import orders as order_service
 from culinary_bot.services import settings as settings_service
 from culinary_bot.services.money import parse_price
@@ -77,11 +78,12 @@ async def cb_order(callback: CallbackQuery, callback_data: AOrderCb, state: FSMC
         elif action == "ask_contact":
             summary = await order_service.order_summary(session, order)
             chef_url = await settings_service.get_chef_contact_url(session)
+            draft = texts.chef_draft(order, summary, asked=True, lavka_title=await lavka_title_if_needed(session, order))
             sent = await publisher.send_safe(
                 bot,
                 order.customer.tg_id,
                 texts.contact_request(summary),
-                keyboards.client_reply_to_chef(order.id, chef_url),
+                keyboards.client_reply_to_chef(order.id, chef_url, draft),
             )
             # show_alert — всплывающее окно: шеф точно увидит, ушло или нет.
             await callback.answer(texts.MESSAGE_SENT if sent else texts.MESSAGE_NOT_SENT, show_alert=True)
@@ -147,6 +149,19 @@ async def cb_order(callback: CallbackQuery, callback_data: AOrderCb, state: FSMC
     await callback.answer()
 
 
+async def lavka_title_if_needed(session: AsyncSession, order: Order) -> str | None:
+    """
+    Название лавки для черновика шефу — только если без него можно запутаться:
+    открыто несколько лавок или заказ в особой. Иначе None (лавка и так одна).
+    """
+    issue = order.issue
+    if issue.kind != IssueKind.LAVKA:
+        return None
+    if issue.is_special or len(await issue_service.list_open_lavkas(session)) > 1:
+        return issue.title
+    return None
+
+
 async def show_client_menu(callback: CallbackQuery, order: Order) -> None:
     """
     Показать меню «👤 Клиент» на месте карточки заказа.
@@ -193,11 +208,12 @@ async def on_chef_message(message: Message, state: FSMContext, session: AsyncSes
     chef_url = await settings_service.get_chef_contact_url(session)
     # Текст шефа экранируется в texts.chef_message (esc): если в нём будут
     # символы < или &, они не сломают HTML-разметку сообщения.
+    draft = texts.chef_draft(order, summary, asked=False, lavka_title=await lavka_title_if_needed(session, order))
     sent = await publisher.send_safe(
         bot,
         order.customer.tg_id,
         texts.chef_message(summary, message.text[:3500]),
-        keyboards.client_reply_to_chef(order.id, chef_url),
+        keyboards.client_reply_to_chef(order.id, chef_url, draft),
     )
     await message.answer(texts.MESSAGE_SENT if sent else texts.MESSAGE_NOT_SENT)
 

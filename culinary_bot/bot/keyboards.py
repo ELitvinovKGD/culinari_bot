@@ -11,6 +11,8 @@ InlineKeyboardBuilder — помощник aiogram: добавляем кноп�
 а `adjust(2, 1)` раскладывает их по рядам (2 в первом ряду, 1 во втором...).
 """
 
+from urllib.parse import quote
+
 from aiogram.enums import ButtonStyle
 from aiogram.types import (
     CopyTextButton,
@@ -821,14 +823,21 @@ def admin_fix_fields(o: Order) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def client_reply_to_chef(order_id: int, chef_url: str | None = None) -> InlineKeyboardMarkup:
+def client_reply_to_chef(order_id: int, chef_url: str | None = None, draft: str | None = None) -> InlineKeyboardMarkup:
     """
     Под сообщением от шефа у клиента: «↩️ Ответить» (через бота) и,
     если шеф указал свой контакт, «✉️ Написать шефу» (прямо в личку).
+
+    draft — текст, который Telegram сам вставит в поле ввода в чате с шефом
+    (решение от 06.12): клиенту остаётся нажать «Отправить», а шеф сразу видит
+    номер и состав заказа. Это ссылка вида t.me/ник?text=…; quote() кодирует
+    пробелы, кириллицу и знаки, чтобы ссылка не сломалась. Приложения, которые
+    так не умеют, просто откроют пустой чат — хуже, чем без черновика, не станет.
     """
     kb = InlineKeyboardBuilder()
     if chef_url:
-        kb.button(text=texts.BTN_WRITE_CHEF, url=chef_url)
+        url = f"{chef_url}?text={quote(draft)}" if draft else chef_url
+        kb.button(text=texts.BTN_WRITE_CHEF, url=url)
     kb.button(text="↩️ Ответить через бота", callback_data=ChefMsgCb(action="reply", order_id=order_id))
     kb.adjust(1)
     return kb.as_markup()

@@ -1368,6 +1368,19 @@ async def test_package_05_12_contacts(harness):
     await h.click(OWNER, AOrderCb(action="ask_contact", order_id=order_id))
     to_client = [c for c in h.fake.calls if getattr(c, "chat_id", None) == CLIENT][-1]
     assert "не может с вами связаться" in to_client.text and "Уха Донская ×2" in to_client.text
+    # Контакт шефа задан — «Написать шефу» открывает его личку с готовым черновиком.
+    from urllib.parse import unquote
+
+    from culinary_bot.services import settings as settings_service
+
+    async with h.maker() as s:
+        await settings_service.set_value(s, settings_service.CHEF_CONTACT, "chef_lavka")
+        await s.commit()
+    await h.click(OWNER, AOrderCb(action="ask_contact", order_id=order_id))
+    to_client = [c for c in h.fake.calls if getattr(c, "chat_id", None) == CLIENT][-1]
+    url = to_client.reply_markup.inline_keyboard[0][0].url
+    assert url.startswith("https://t.me/chef_lavka?text=")
+    assert unquote(url.split("text=")[1]) == f"Добрый день, вы просили связаться по заказу №{order_id}: Уха Донская ×2"
 
     # Исправить имя: в заказе и в профиле.
     await h.click(OWNER, AOrderCb(action="fix_field", order_id=order_id, field="name"))

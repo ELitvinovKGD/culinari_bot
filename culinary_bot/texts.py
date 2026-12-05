@@ -500,6 +500,22 @@ def contact_request(summary: str) -> str:
     )
 
 
+def chef_draft(order: Order, summary: str, *, asked: bool, lavka_title: str | None = None) -> str:
+    """
+    Черновик сообщения шефу — его Telegram вставит в поле ввода (решение от 06.12).
+
+    asked=True — ответ на «📞 Попросить связаться»: «вы просили связаться…»;
+    иначе — ответ на обычное сообщение шефа: «пишу по заказу…».
+    Номер заказа клиенту в сообщениях не показываем (он его не помнит),
+    а шефу в черновике он нужен, чтобы сразу найти заказ.
+    lavka_title — название лавки, если открыто несколько (иначе None).
+    Это простой текст, без HTML: в поле ввода разметка не работает.
+    """
+    where = f" в «{lavka_title}»" if lavka_title else ""
+    start = "Добрый день, вы просили связаться" if asked else "Добрый день, пишу"
+    return f"{start} по заказу №{order.id}{where}: {summary}"
+
+
 def client_reply_for_admin(order: Order, text: str) -> str:
     """Ответ клиента шефу: от кого и по какому заказу."""
     who = esc(order.customer.name or order.name)
